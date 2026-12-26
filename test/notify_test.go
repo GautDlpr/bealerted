@@ -190,6 +190,29 @@ func TestNotifyRequest(t *testing.T) {
 	}
 }
 
+func BenchmarkNotifyMerge(b *testing.B) {
+	c, err := config.Parse("c.yml", []byte("alert_relabel_configs: [{action: labeldrop, regex: host}]\n"+inSource()))
+	if err != nil {
+		b.Fatal(err)
+	}
+	m, err := notify.New(nil, nil, c.AlertRelabel, "", slog.New(slog.DiscardHandler), func(batch []notify.Alert) {
+		if len(batch) != 100 {
+			b.Fatalf("got %d alerts", len(batch))
+		}
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	list := make([]notify.Alert, 1000)
+	end := time.Now().Add(time.Hour)
+	for i := range list {
+		list[i] = notify.Alert{Labels: map[string]string{"alertname": "Down", "host": fmt.Sprint(i), "job": fmt.Sprint(i % 100)}, EndsAt: end}
+	}
+	for b.Loop() {
+		m.Send(list...)
+	}
+}
+
 func TestNotifyBatches(t *testing.T) {
 	am := newAlertmanager(t)
 	m := newNotifier(t, slog.New(slog.DiscardHandler), nil, am.URL)
