@@ -475,7 +475,8 @@ func TestReloadServers(t *testing.T) {
 
 func TestReloadKeepsSchedule(t *testing.T) {
 	m := newMetrics(t, nil)
-	r := startService(t, source(m.URL), map[string]string{"r.yml": strings.Replace(ruleGroup("g", "alert: A, expr: up"), "rules:", "interval: 1s\n    rules:", 1)})
+	// The search for missing data has its own queries, at a time that depends on the path of the file.
+	r := startService(t, source(m.URL)+"features: {missing_data: false}\n", map[string]string{"r.yml": strings.Replace(ruleGroup("g", "alert: A, expr: up"), "rules:", "interval: 1s\n    rules:", 1)})
 	waitFor(t, "first evaluation", func() bool { return m.count("up") == 1 })
 	reloads := 0
 	for start := time.Now(); time.Since(start) < 2500*time.Millisecond; time.Sleep(20 * time.Millisecond) {
@@ -510,7 +511,7 @@ func TestReloadDuringEvaluation(t *testing.T) {
 		_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
 	}))
 	defer server.Close()
-	r := startService(t, source(server.URL), map[string]string{"r.yml": strings.Replace(ruleGroup("g", "alert: A, expr: up"), "rules:", "interval: 4s\n    rules:", 1)})
+	r := startService(t, source(server.URL)+"features: {missing_data: false}\n", map[string]string{"r.yml": strings.Replace(ruleGroup("g", "alert: A, expr: up"), "rules:", "interval: 4s\n    rules:", 1)})
 	first := <-queries
 	blocked.Store(false)
 	start := time.Now()
