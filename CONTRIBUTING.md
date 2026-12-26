@@ -33,6 +33,17 @@ make check  # formatting, go.mod, go vet, tests and build
 make cover  # test coverage
 ```
 
+CI runs the Go suite in four processes on the same runner. Each process runs
+different top-level tests so that signals and environment changes stay local.
+To reproduce this on Linux with Bash, run the following from the repository root.
+
+```sh
+go test -race -count=1 -timeout 20m -exec "$PWD/test/parallel.sh" ./...
+```
+
+This uses more memory than `make test`. For a single test, use
+`go test -race ./test -run '^TestCLIBuild$'`.
+
 The files of the packages are in `packaging/` and `deploy/`. To build and try them:
 
 ```sh
