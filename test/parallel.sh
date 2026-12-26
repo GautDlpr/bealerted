@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Used by go test -exec in CI. Separate processes isolate tests that reload
+# Used by go test -exec, in "make test". Separate processes isolate tests that reload
 # programs with SIGHUP, change the working directory or set environment variables.
 set -euo pipefail
 
@@ -7,6 +7,11 @@ set -euo pipefail
 if [[ $PWD != "$(dirname "$0")" ]]; then
     exec "$@"
 fi
+
+# The tests are already chosen.
+for argument in "$@"; do
+    case $argument in -test.run=* | -test.list=* | -test.bench=*) exec "$@" ;; esac
+done
 
 # Go has already built the race-enabled binary. Split only top-level names,
 # including examples and the seed corpus of fuzz tests. Subtests stay together.

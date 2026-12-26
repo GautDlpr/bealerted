@@ -33,23 +33,16 @@ make check  # formatting, go.mod, go vet, tests and build
 make cover  # test coverage
 ```
 
-CI runs the Go suite in four processes on the same runner. Each process runs
-different top-level tests so that signals and environment changes stay local.
-To reproduce this on Linux with Bash, run the following from the repository root.
-
-```sh
-go test -race -count=1 -timeout 20m -exec "$PWD/test/parallel.sh" ./...
-```
-
-This uses more memory than `make test`. For a single test, use
+`make test` runs the suite in four processes, each with different top-level tests, so that signals
+and environment changes stay local. For a single test, use
 `go test -race ./test -run '^TestCLIBuild$'`.
 
 The files of the packages are in `packaging/` and `deploy/`. To build and try them:
 
 ```sh
-make build licenses package  # Debian and RPM packages, in dist/
-make image                   # Docker images bealerted:dev, ba-dashboard:dev, ba-display:dev, ba-incident:dev, ba-status:dev, ba-inventory:dev, ba-action:dev
-test/docker/run.sh bealerted:dev ba-dashboard:dev ba-display:dev ba-incident:dev ba-status:dev ba-inventory:dev ba-action:dev
+make build licenses package        # Debian and RPM packages, in dist/
+make image && test/docker/run.sh   # Docker images, such as bealerted:dev, and their test
+make dist DIST_OS=linux            # what a release has for Linux, in dist/
 ```
 
 The web interface, in `internal/ui/static`, is plain HTML, CSS and JavaScript, without
@@ -60,11 +53,16 @@ pages.
 CI also tests the Debian package under a real systemd, with `test/systemd/run.sh`. Do not
 run this script on your machine: it installs and removes the package.
 
-To publish a version, write its notes in `CHANGELOG.md`, then publish a GitHub release with
-a tag such as `v0.1.0`: the binaries, packages and image are built and added to it.
+### CI and releases
 
-CI also runs [golangci-lint](https://golangci-lint.run/), govulncheck and
-CodeQL.
+Each step of the CI is a target of the `Makefile` or a script, so you can run it on your machine:
+`make help` lists them. The check `CI passed` covers all the jobs of `ci.yml`: add a new one to
+its list. [golangci-lint](https://golangci-lint.run/), govulncheck and CodeQL also run.
+
+To publish a version, merge its notes in `CHANGELOG.md`, then push a tag such as `v0.1.0` on this
+commit of `main`. The workflow Release runs the whole CI again, then publishes the images and the
+very files that it tested. The release appears at the end, complete: if a step fails, there is
+none, and the workflow can run again. Started by hand, it does everything but publish.
 
 ## Tests
 
@@ -84,6 +82,8 @@ BEALERTED_TEST_MYSQL_ADDRESS=localhost:3306 \
 BEALERTED_TEST_POSTGRESQL_ADDRESS=localhost:5432 \
 go test ./test -run Integration -v
 ```
+
+For the databases of ba-incident, `make test-databases` starts them with Docker, and removes them.
 
 MySQL, or MariaDB, and PostgreSQL need a database, a user and a password that are all
 `bealerted`.
