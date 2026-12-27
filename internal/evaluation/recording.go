@@ -38,6 +38,14 @@ func (r *RecordingRule) Eval(at time.Time, result datasource.Result) ([]remotewr
 	if count := len(result.Samples); r.limit > 0 && count > r.limit {
 		return nil, fmt.Errorf("the rule gives %d series, more than the limit of %d", count, r.limit)
 	}
+	if len(result.Samples) == 0 {
+		r.lastAt = at
+		if result.Partial {
+			// A partial result cannot end any of the previous series.
+			return []remotewrite.Series{}, nil
+		}
+		return r.stale(at), nil
+	}
 	current := make(map[string]map[string]string, len(result.Samples))
 	series := make([]remotewrite.Series, 0, len(result.Samples))
 	for _, sample := range result.Samples {
@@ -67,11 +75,18 @@ func (r *RecordingRule) Eval(at time.Time, result datasource.Result) ([]remotewr
 // end returns the end of the series of the last evaluation, for a rule that does not
 // exist anymore.
 func (r *RecordingRule) end() []remotewrite.Series {
-	series := make([]remotewrite.Series, 0, len(r.last))
 	// Just after the last value: another rule may write the same series.
-	at := r.lastAt.Add(time.Millisecond)
+	return r.stale(r.lastAt.Add(time.Millisecond))
+}
+
+// stale ends every series of the previous evaluation.
+func (r *RecordingRule) stale(at time.Time) []remotewrite.Series {
+	series := make([]remotewrite.Series, 0, len(r.last))
+	samples := make([]remotewrite.Sample, len(r.last))
 	for _, labels := range r.last {
-		series = append(series, remotewrite.Series{Labels: labels, Samples: []remotewrite.Sample{{Time: at, Value: remotewrite.Stale}}})
+		i := len(series)
+		samples[i] = remotewrite.Sample{Time: at, Value: remotewrite.Stale}
+		series = append(series, remotewrite.Series{Labels: labels, Samples: samples[i : i+1 : i+1]})
 	}
 	r.last = nil
 	return series
