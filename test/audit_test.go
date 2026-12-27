@@ -53,9 +53,17 @@ func TestAuditFile(t *testing.T) {
 		j.Add(audit.Event{Action: "one", User: "alice", Author: "alice", Target: strings.Repeat("é", 2000), Details: map[string]string{"comment": "two\nlines", "empty": ""}})
 		time.Sleep(10 * 24 * time.Hour)
 		j.Add(audit.Event{Action: "two", Author: "bob"})
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-			t.Errorf("file: %v, %v", info, err)
+		checkMode := func() {
+			t.Helper()
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o600 {
+				t.Errorf("audit file permissions = %04o, want 0600", got)
+			}
 		}
+		checkMode()
 
 		// A crash cuts the last line.
 		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
@@ -91,6 +99,7 @@ func TestAuditFile(t *testing.T) {
 		// What is too old leaves the memory and the disk.
 		time.Sleep(21 * 24 * time.Hour)
 		j.Clean()
+		checkMode()
 		content, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
