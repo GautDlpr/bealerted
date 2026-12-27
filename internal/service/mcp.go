@@ -38,6 +38,7 @@ func (s *Service) assistants(next http.Handler) http.Handler {
 			mcp.Read("list_rules", "The alerting and recording rules, with their expression, their state and their last error.", listRules),
 			mcp.Read("who_is_notified", "Who would be notified of an alert with some labels, now or at another time, and what would mute it. Nothing is sent.", whoIsNotified),
 			mcp.Read("get_status", "Whether bealerted works: its version, its last reload, the health of the data sources, and the receivers in error.", getStatus),
+			mcp.Read("noisy_alerts", "The alerts to improve, from the history: those that fire the most, those that end at once, and those that have been firing for 7 days or more. Each one has suggestions, such as a longer for, with how many alerts it would have avoided. Durations are in seconds.", noisyAlerts),
 			mcp.Changes("/api/bealerted/v1/audit", "who created or ended a silence"),
 			mcp.Change(config.CreateSilence, "Mutes the alerts that match all the matchers, for 24 hours at most: nobody is notified of them. Only do it if the person asks for it, and tell them which alerts it mutes.", createSilence),
 			mcp.Change(config.EndSilence, "Ends a silence now: its alerts notify people again. Only do it if the person asks for it.", endSilence),
@@ -277,4 +278,17 @@ func endSilence(api *mcp.API, in endSilenceInput) (any, error) {
 		return nil, err
 	}
 	return map[string]string{"ended": in.ID}, nil
+}
+
+type noisyAlertsInput struct {
+	Days int `json:"days,omitempty" jsonschema:"length of the period in days, 30 by default and 366 at most"`
+}
+
+func noisyAlerts(api *mcp.API, in noisyAlertsInput) (any, error) {
+	query := url.Values{}
+	if in.Days != 0 {
+		query.Set("days", strconv.Itoa(in.Days))
+	}
+	var answer noisyAnswer
+	return &answer, api.Get("/api/bealerted/v1/noisy-alerts", query, &answer)
 }
