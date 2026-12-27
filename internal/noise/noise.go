@@ -123,8 +123,8 @@ func (r *Reader) Report(from, now time.Time, rules map[string][]Rule) Report {
 		}
 		a.add(one, from, now)
 	}
-	for _, name := range slices.Sorted(maps.Keys(names)) {
-		a := names[name]
+	var frequent, short, old []*Alert
+	for name, a := range names {
 		report.Total += a.Count
 		slices.Sort(a.lengths)
 		if n := len(a.lengths); n > 0 {
@@ -135,23 +135,35 @@ func (r *Reader) Report(from, now time.Time, rules map[string][]Rule) Report {
 			a.Worst = nil
 		}
 		if a.isFrequent() {
-			report.Frequent = append(report.Frequent, a.with(a.frequent(rules[name])))
+			frequent = append(frequent, a)
 		}
 		if a.isShort() {
-			report.Short = append(report.Short, a.with(a.short(rules[name])))
+			short = append(short, a)
 		}
 		if a.Firing > 0 {
-			report.Old = append(report.Old, a.with(a.old()))
+			old = append(old, a)
 		}
 	}
-	report.Frequent = first(report.Frequent, func(a, b Alert) int { return cmp.Compare(b.Count, a.Count) })
-	report.Short = first(report.Short, func(a, b Alert) int { return cmp.Compare(b.Short, a.Short) })
-	report.Old = first(report.Old, func(a, b Alert) int { return a.Since.Compare(b.Since) })
+	// Rank pointers before formatting suggestions for the visible rows.
+	for _, a := range first(frequent, func(a, b *Alert) int { return cmp.Compare(b.Count, a.Count) }) {
+		report.Frequent = append(report.Frequent, a.with(a.frequent(rules[a.Name])))
+	}
+	for _, a := range first(short, func(a, b *Alert) int { return cmp.Compare(b.Short, a.Short) }) {
+		report.Short = append(report.Short, a.with(a.short(rules[a.Name])))
+	}
+	for _, a := range first(old, func(a, b *Alert) int { return a.Since.Compare(b.Since) }) {
+		report.Old = append(report.Old, a.with(a.old()))
+	}
 	return report
 }
 
-func first(list []Alert, order func(a, b Alert) int) []Alert {
-	slices.SortStableFunc(list, order)
+func first(list []*Alert, order func(a, b *Alert) int) []*Alert {
+	slices.SortFunc(list, func(a, b *Alert) int {
+		if c := order(a, b); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
 	return list[:min(len(list), most)]
 }
 
@@ -196,6 +208,7 @@ func (a *Alert) add(one *series, from, now time.Time) {
 func (a *Alert) with(suggestions []Suggestion) Alert {
 	one := *a
 	one.Suggestions = suggestions
+	one.lengths, one.gaps = nil, nil
 	return one
 }
 
