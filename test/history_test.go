@@ -296,8 +296,11 @@ func TestHistoryFiles(t *testing.T) {
 
 func TestHistoryRetention(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		directory := t.TempDir()
+		directory := filepath.Join(t.TempDir(), "history")
 		h := openHistory(t, directory, func(o *history.Options) { o.Retention = 72 * time.Hour })
+		if info, err := os.Stat(directory); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("history directory: %v, %v", info, err)
+		}
 		day := 24 * time.Hour
 		for i := range 5 {
 			at := time.Duration(i) * day
@@ -307,11 +310,23 @@ func TestHistoryRetention(t *testing.T) {
 			time.Sleep(23 * time.Hour)
 		}
 		h.want(history.Query{}, "A4 96h0m0s-96h1m0s", "A3 72h0m0s-72h1m0s", "A2 48h0m0s-48h1m0s")
-		if files, _ := os.ReadDir(directory); len(files) != 3 {
-			t.Errorf("%d files", len(files))
+		files, err := os.ReadDir(directory)
+		if err != nil || len(files) != 3 {
+			t.Fatalf("history files: %v, %v", files, err)
+		}
+		for _, file := range files {
+			if info, err := file.Info(); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("history file %s: %v, %v", file.Name(), info, err)
+			}
 		}
 		time.Sleep(4 * day)
 		h.want(history.Query{}) // Even if nothing is written.
+		// Expired segments must be gone from disk even if the next start
+		// allows a much longer history.
+		if files, err := os.ReadDir(directory); err != nil || len(files) != 0 {
+			t.Errorf("after expiry: %v, %v", files, err)
+		}
+		openHistory(t, directory).want(history.Query{})
 	})
 }
 
