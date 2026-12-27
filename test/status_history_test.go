@@ -180,6 +180,7 @@ func TestStatusHistoryGaps(t *testing.T) {
 	}{
 		{"short", []pastState{{100, 4, 'o'}}, "", 101, 0, 0, 0},
 		{"short, after a problem", []pastState{{100, 11, 'o'}, {10, 4, 'u'}}, "", 91, 0, 10, 0},
+		{"missing days", []pastState{{7200, 7141, 'o'}, {60, 1, 'd'}}, "", 61, 60, 0, 7080},
 		{"long", []pastState{{100, 31, 'o'}}, "", 71, 0, 0, 30},
 		{"long, with an alert", []pastState{{100, 81, 'o'}}, old, 20, 81, 0, 0},
 	} {

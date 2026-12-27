@@ -186,7 +186,7 @@ type Alert struct {
 func (t *Tracker) List() ([]Alert, Settings) {
 	now := time.Now().Round(0)
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	settings := t.settings
 	list := []Alert{}
 	for _, e := range t.alerts {
 		if t.unstable(e, now) {
@@ -194,10 +194,35 @@ func (t *Tracker) List() ([]Alert, Settings) {
 			list = append(list, Alert{e.labels, !e.ended(now), len(t.recent(e, now)), e.since, calm.Add(-t.settings.Calm), calm})
 		}
 	}
-	slices.SortFunc(list, func(a, b Alert) int {
-		return cmp.Or(b.Since.Compare(a.Since), cmp.Compare(a.Labels.String(), b.Labels.String()))
-	})
-	return list, t.settings
+	t.mu.Unlock()
+	slices.SortFunc(list, func(a, b Alert) int { return b.Since.Compare(a.Since) })
+	// Only simultaneous starts need the formatted label set as a tie-breaker.
+	for i := 0; i < len(list); {
+		j := i + 1
+		for j < len(list) && list[j].Since.Equal(list[i].Since) {
+			j++
+		}
+		if j-i > 1 {
+			sortLabels(list[i:j])
+		}
+		i = j
+	}
+	return list, settings
+}
+
+func sortLabels(list []Alert) {
+	type row struct {
+		key   string
+		alert Alert
+	}
+	rows := make([]row, len(list))
+	for i, a := range list {
+		rows[i] = row{a.Labels.String(), a}
+	}
+	slices.SortFunc(rows, func(a, b row) int { return cmp.Compare(a.key, b.key) })
+	for i, r := range rows {
+		list[i] = r.alert
+	}
 }
 
 // Saved is what a restart must not lose, and what the instances of a cluster share.
@@ -260,6 +285,9 @@ func (t *Tracker) Since(changes uint64) ([]Saved, uint64) {
 	now := time.Now().Round(0)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if changes == t.changes {
+		return nil, t.changes
+	}
 	return t.export(now, func(e *entry) bool { return e.version > changes && t.unstable(e, now) }), t.changes
 }
 

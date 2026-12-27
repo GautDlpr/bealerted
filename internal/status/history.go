@@ -325,8 +325,14 @@ func (h *history) availability(product *Product, days int, zone *time.Location, 
 	p := h.Products[product.Name]
 	since := int64(math.MaxInt64)
 	if p != nil {
-		for i := range values {
-			values[i] = p.at(first + int64(i))
+		// Copy one UTC day at a time. Local midnight can fall inside a stored day.
+		for at := first; at <= last; {
+			offset := at % minutesPerDay
+			n := min(minutesPerDay-offset, last-at+1)
+			if d := p.Days[at/minutesPerDay]; d != nil {
+				copy(values[at-first:], d.minutes[offset:offset+n])
+			}
+			at += n
 		}
 		if p.Since > 0 {
 			since = p.Since

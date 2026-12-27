@@ -392,6 +392,9 @@ func (d *Dispatcher) LimitsSince(changes uint64) ([]SentLimit, uint64) {
 	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if changes == d.changes {
+		return nil, changes
+	}
 	var list []SentLimit
 	for id, l := range d.limits {
 		if l.version <= changes || !now.Before(l.expires) {
