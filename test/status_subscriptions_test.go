@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,19 +27,28 @@ func (b *board) subscribed(product, email string) int {
 // waitKept waits until the storage has exactly the addresses.
 func waitKept(t *testing.T, storage string, want ...string) {
 	t.Helper()
-	got := ""
+	want = slices.Clone(want)
+	slices.Sort(want)
 	waitFor(t, "the subscriptions "+strings.Join(want, ", "), func() bool {
-		data, _ := os.ReadFile(filepath.Join(storage, "subscriptions.json"))
-		got = string(data)
-		if strings.Count(got, `"product":`) != len(want) {
+		// An unreadable or incomplete file does not prove that the addresses are gone.
+		data, err := os.ReadFile(filepath.Join(storage, "subscriptions.json"))
+		if err != nil {
 			return false
 		}
-		for _, address := range want {
-			if !strings.Contains(got, `"`+address+`"`) {
-				return false
+		var file struct {
+			Data struct {
+				Waiting map[string]struct{ Email string }
 			}
 		}
-		return true
+		if err := json.Unmarshal(data, &file); err != nil || file.Data.Waiting == nil {
+			return false
+		}
+		var got []string
+		for _, subscriber := range file.Data.Waiting {
+			got = append(got, subscriber.Email)
+		}
+		slices.Sort(got)
+		return slices.Equal(got, want)
 	})
 }
 
@@ -288,6 +298,9 @@ storage_path: `+storage+"\n"+twoProducts+"subscriptions:"+emailSettings(mail, ",
 		t.Errorf("messages: %s", messages)
 	}
 	waitFor(t, "the log", func() bool { return strings.Contains(b.logs.String(), "maybe_received=1") })
+	if strings.Contains(b.logs.String(), "alice@example.com") {
+		t.Error("the log contains the subscriber address")
+	}
 }
 
 // Who asks again while the message of the previous problem is sent waits for the end of the new one.
