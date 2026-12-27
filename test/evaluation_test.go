@@ -184,6 +184,24 @@ func TestAlertLabelsPerSample(t *testing.T) {
 	}
 }
 
+func TestAlertEmptyAnnotations(t *testing.T) {
+	rule := newRule(t, &rules.Group{Name: "g"}, rules.Rule{Alert: "A"})
+	input := result(sample(1, labels{"host": "a"}), sample(2, labels{"host": "b"}))
+	changes, err := evalRule(rule, evalTime, input)
+	if err != nil || len(changes) != 2 {
+		t.Fatalf("got %d changes: %v", len(changes), err)
+	}
+	for _, change := range changes {
+		if change.Alert.Annotations == nil || len(change.Alert.Annotations) != 0 {
+			t.Fatalf("want an empty annotation map, got %#v", change.Alert.Annotations)
+		}
+	}
+	changes[0].Alert.Annotations["summary"] = "first"
+	if len(changes[1].Alert.Annotations) != 0 {
+		t.Error("alerts share their annotations")
+	}
+}
+
 func TestExplicitExportedLabel(t *testing.T) {
 	for _, value := range []string{"configured", ""} {
 		rule := newRule(t, &rules.Group{Name: "g"}, rules.Rule{Alert: "A", Labels: labels{"host": "new", "exported_host": value}})
