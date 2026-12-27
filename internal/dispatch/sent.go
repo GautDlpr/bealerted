@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"maps"
 	"slices"
 	"time"
@@ -205,7 +207,10 @@ func importSent(list []Sent) sentLog {
 func (f fingerprints) export() []string {
 	list := make([]string, 0, len(f))
 	for fingerprint := range f {
-		list = append(list, fingerprint.String())
+		// Match model.Fingerprint.String's 16 lowercase hex digits.
+		var raw [8]byte
+		binary.BigEndian.PutUint64(raw[:], uint64(fingerprint))
+		list = append(list, hex.EncodeToString(raw[:]))
 	}
 	slices.Sort(list)
 	return list
