@@ -84,12 +84,13 @@ incidents: {url: "` + incidents + `"}
 }
 
 func TestStatusFeeds(t *testing.T) {
-	start := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
+	now := time.Now().UTC().Truncate(time.Second)
+	start := now.Add(48 * time.Hour)
 	long := strings.Repeat("é", 200)
 	maintenance := func(id int, title, text string, start time.Time) string {
 		return fmt.Sprintf(`{"id":%d,"title":%q,"text":%q,"startsAt":%q,"endsAt":%q}`, id, title, text, start.Format(time.RFC3339), start.Add(time.Hour).Format(time.RFC3339))
 	}
-	recent := func(ago time.Duration) time.Time { return time.Now().Add(-ago).UTC().Truncate(time.Second) }
+	recent := func(ago time.Duration) time.Time { return now.Add(-ago) }
 	message := func(at time.Time, state, text string) string {
 		return fmt.Sprintf(`{"at":%q,"status":%q,"text":%q}`, at.Format(time.RFC3339), state, text)
 	}
@@ -133,7 +134,7 @@ func TestStatusFeeds(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("items:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if one := items[3]; one.Description != "We look<br>\nat &lt;b&gt;it&lt;/b&gt;" || one.PubDate != recent(3*time.Hour).Format(time.RFC1123Z) && one.PubDate != recent(3*time.Hour+time.Second).Format(time.RFC1123Z) {
+	if one := items[3]; one.Description != "We look<br>\nat &lt;b&gt;it&lt;/b&gt;" || one.PubDate != recent(3*time.Hour).Format(time.RFC1123Z) {
 		t.Errorf("message: %+v", one)
 	}
 	if items[0].PubDate != "" { // Nobody knows when it was announced.
