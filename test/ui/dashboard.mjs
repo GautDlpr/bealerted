@@ -310,7 +310,7 @@ try {
     async 'views: links with their own alerts, and never a hidden one'() {
       const before = fs.readFileSync(config, 'utf8')
       assert.equal(await page.js(`document.querySelector('.views').checkVisibility()`), false)
-      file('ba-dashboard.yml', servers('').replace('web:', `views:
+      file('ba-dashboard.yml', servers(0).replace('web:', `views:
   - {name: web, title: Web team, matchers: [team="web"], group_by: [service]}
   - {name: serious, title: 'Serious ${attack}', min_level: high, servers: [paris]}
   - {name: quiet, title: Quiet, matchers: [team=nobody]}
