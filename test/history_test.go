@@ -623,6 +623,17 @@ func TestHistorySearchWords(t *testing.T) {
 	}
 }
 
+func TestHistorySearchMixedCase(t *testing.T) {
+	h := openHistory(t, "")
+	h.add("CPU-ÉLEVÉ-K", -time.Minute, time.Hour)
+	h.add("CPU-LOW", -2*time.Minute, time.Hour)
+	h.add("OLD-CPU-ÉLEVÉ-K", -4*time.Minute, -3*time.Minute)
+	// The Kelvin sign becomes a single byte. Search both current and
+	// resolved alerts, keeping the original label values in the results.
+	h.want(history.Query{Words: []string{"cpu-élevé-k"}}, "CPU-ÉLEVÉ-K -1m0s", "OLD-CPU-ÉLEVÉ-K -4m0s--3m0s")
+	h.want(history.Query{Words: []string{"alertname: cpu-low"}}, "CPU-LOW -2m0s")
+}
+
 func BenchmarkHistoryFiringPage(b *testing.B) {
 	store, err := history.Open(history.Options{Retention: 24 * time.Hour})
 	if err != nil {
