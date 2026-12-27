@@ -567,7 +567,7 @@ func TestIncidentBackupConfig(t *testing.T) {
 
 // Only the backups that are older than the retention are removed, and nothing with 0.
 func TestIncidentBackupRetention(t *testing.T) {
-	for retention, want := range map[string]int{"24h": 6, "0s": 8} {
+	for retention, want := range map[string]int{"1h": 3, "24h": 6, "0s": 8} {
 		t.Run(retention, func(t *testing.T) {
 			directory := t.TempDir()
 			write := func(name string) {
@@ -576,18 +576,38 @@ func TestIncidentBackupRetention(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for _, hours := range []int{1, 2, 3, 4, 5, 25, 26} {
-				write("ba-incident-" + time.Now().Add(-time.Duration(hours)*time.Hour).UTC().Format("20060102T150405Z") + ".jsonl.gz")
+			now := time.Now().UTC()
+			var previous []string
+			for _, hours := range []int{2, 3, 4, 5, 6, 25, 26} {
+				name := "ba-incident-" + now.Add(-time.Duration(hours)*time.Hour).Format("20060102T150405Z") + ".jsonl.gz"
+				write(name)
+				previous = append(previous, name)
 			}
-			write("ba-incident-20200101T000000Z.jsonl.gz.other")
-			b := startProgram(t, incident.Run, `servers: [{name: a, url: "http://127.0.0.1:1"}]`+"\nbackups: {retention: "+retention+", schedule: '0 0 1 1 *', directory: \""+directory+"\"}\n")
+			const other = "ba-incident-20200101T000000Z.jsonl.gz.other"
+			write(other)
+			// Avoid a scheduled backup between the last file and our manual backup.
+			later := now.Add(2 * time.Hour)
+			schedule := fmt.Sprintf("'%d %d * * *'", later.Minute(), later.Hour())
+			b := startProgram(t, incident.Run, `servers: [{name: a, url: "http://127.0.0.1:1"}]`+"\nbackups: {retention: "+retention+", timezone: UTC, schedule: "+schedule+", directory: \""+directory+"\"}\n")
 			b.place("directory")
 			b.backUp()
-			if p := b.place("directory"); len(p.Backups) != want || p.Warning != "" {
-				t.Errorf("%d backups, %q", len(p.Backups), p.Warning)
+			p := b.place("directory")
+			if len(p.Backups) != want || p.Warning != "" || p.Error != "" {
+				t.Fatalf("place = %+v", p)
 			}
-			if files, _ := filepath.Glob(filepath.Join(directory, "*")); len(files) != want+1 {
-				t.Errorf("files = %q", files)
+			// Even when every previous backup has expired, keep the newest three in total.
+			expected := append([]string{other, p.Backups[0].Name}, previous[:want-1]...)
+			slices.Sort(expected)
+			files, err := os.ReadDir(directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, file := range files {
+				names = append(names, file.Name())
+			}
+			if !slices.Equal(names, expected) {
+				t.Errorf("files = %q, want %q", names, expected)
 			}
 		})
 	}
