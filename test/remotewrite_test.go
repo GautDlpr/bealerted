@@ -341,6 +341,9 @@ func TestRecordingEmptyResult(t *testing.T) {
 	if err != nil || len(stale) != 2 {
 		t.Fatal(err)
 	}
+	if got, want := describeAll(stale), []string{"job:up{host=a} stale@60000", "job:up{host=b} stale@60000"}; !slices.Equal(got, want) {
+		t.Fatalf("stale series = %v, want %v", got, want)
+	}
 	stale[0].Samples = append(stale[0].Samples, remotewrite.Sample{})
 	if s := stale[1].Samples[0]; !s.Time.Equal(at) || math.Float64bits(s.Value) != math.Float64bits(remotewrite.Stale) {
 		t.Fatalf("unexpected stale sample: %v", s)
