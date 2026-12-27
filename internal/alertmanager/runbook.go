@@ -9,6 +9,7 @@ import (
 	"text/template"
 
 	amtemplate "github.com/prometheus/alertmanager/template"
+	"github.com/prometheus/common/model"
 )
 
 // maxRunbooks is how many different runbooks a notification shows.
@@ -22,7 +23,7 @@ var runbookNames = []string{"runbook_url", "runbook"}
 func Runbook(annotations map[string]string) string {
 	for _, name := range runbookNames {
 		text := strings.TrimSpace(annotations[name])
-		if strings.ContainsAny(text, " \t\r\n<>|\"`\\") {
+		if text == "" || strings.ContainsAny(text, " \t\r\n<>|\"`\\") {
 			continue // It could be more than a link for a channel.
 		}
 		if u, err := url.Parse(text); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
@@ -36,7 +37,11 @@ func Runbook(annotations map[string]string) string {
 // one.
 func runbooks(alerts amtemplate.Alerts) []string {
 	var list []string
-	for _, a := range alerts.Firing() {
+	for i := range alerts {
+		a := &alerts[i]
+		if a.Status != string(model.AlertFiring) {
+			continue
+		}
 		if address := Runbook(a.Annotations); address != "" && !slices.Contains(list, address) {
 			if list = append(list, address); len(list) == maxRunbooks {
 				break
