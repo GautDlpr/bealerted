@@ -494,3 +494,45 @@ func TestUnstableOldInstance(t *testing.T) {
 		t.Errorf("status %d after %s: %s", status, time.Since(started), body)
 	}
 }
+
+func BenchmarkUnstableList(b *testing.B) {
+	for _, tied := range []bool{false, true} {
+		b.Run(fmt.Sprintf("tied=%t", tied), func(b *testing.B) {
+			tracker := unstable.New(threeStarts)
+			now := time.Now()
+			saved := make([]unstable.Saved, 1000)
+			for i := range saved {
+				since := now.Add(-time.Duration(i) * time.Second)
+				if tied {
+					since = now
+				}
+				saved[i] = unstable.Saved{Labels: model.LabelSet{"alertname": "Down", "instance": model.LabelValue(fmt.Sprintf("%04d", i))}, ChangedAt: now, Since: since}
+			}
+			tracker.Restore(saved, nil)
+			for b.Loop() {
+				alerts, _ := tracker.List()
+				if len(alerts) != 1000 || alerts[0].Labels["instance"] != "0000" || alerts[999].Labels["instance"] != "0999" {
+					b.Fatal("unexpected order")
+				}
+			}
+		})
+	}
+}
+
+func TestUnstableListTies(t *testing.T) {
+	tracker := unstable.New(threeStarts)
+	now := time.Now()
+	var saved []unstable.Saved
+	for i, name := range []string{"z", "x", "b", "a", "c"} {
+		saved = append(saved, unstable.Saved{Labels: model.LabelSet{"instance": model.LabelValue(name)}, ChangedAt: now, Since: now.Add(-time.Duration(i/2) * time.Minute)})
+	}
+	tracker.Restore(saved, nil)
+	list, _ := tracker.List()
+	var got string
+	for _, a := range list {
+		got += string(a.Labels["instance"])
+	}
+	if got != "xzabc" {
+		t.Errorf("order = %q", got)
+	}
+}
