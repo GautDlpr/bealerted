@@ -16,6 +16,15 @@ if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard 
 	exit 1
 fi
 
+# Check the running service, including the settings inherited from systemd.
+check_process() {
+	local service=$1 pid=$2
+	[ "$(ps -o user= -p "$pid")" = "$service" ] || fail "$service runs as the wrong user"
+	grep -q '^CapEff:	0000000000000000$' "/proc/$pid/status" || fail "$service has capabilities"
+	grep -q '^NoNewPrivs:	1$' "/proc/$pid/status" || fail "$service lacks NoNewPrivileges"
+	grep -q '^Umask:	0077$' "/proc/$pid/status" || fail "$service has the wrong umask"
+}
+
 step "Install"
 apt-get install -y "$UTILS"
 [ ! -e /usr/bin/bealerted ] || fail "ba-utils needs bealerted"
@@ -40,8 +49,7 @@ silence
 send A Muted
 wait_for "notification" notified A
 pid=$(systemctl show -p MainPID --value bealerted)
-[ "$(ps -o user= -p "$pid")" = bealerted ] || fail "wrong user"
-grep -q '^CapEff:	0000000000000000$' "/proc/$pid/status" || fail "it has capabilities"
+check_process bealerted "$pid"
 curl -fsS --unix-socket "$SOCKET" http://localhost/-/healthy
 [ "$(stat -c '%a %U:%G' "$SOCKET")" = "660 bealerted:bealerted" ] || fail "wrong permissions of the socket"
 systemd-analyze security bealerted --no-pager | tail -1
@@ -61,8 +69,7 @@ usermod -aG bealerted ba-dashboard # For the socket of bealerted.
 systemctl enable --now ba-dashboard
 wait_for "the alert is on the page" shows '"alertname":"Muted"'
 dashboard=$(systemctl show -p MainPID --value ba-dashboard)
-[ "$(ps -o user= -p "$dashboard")" = ba-dashboard ] || fail "wrong user"
-grep -q '^CapEff:	0000000000000000$' "/proc/$dashboard/status" || fail "it has capabilities"
+check_process ba-dashboard "$dashboard"
 curl -fsS --unix-socket "$DASHBOARD_SOCKET" http://localhost/-/healthy
 systemd-analyze security ba-dashboard --no-pager | tail -1
 sed -i 's/name: here/name: renamed/' /etc/ba-dashboard/ba-dashboard.yml
@@ -81,8 +88,7 @@ systemctl enable --now ba-display
 wait_for "the muted alert is counted" screen_shows '"muted":1'
 image_shows "state: 1 alert" || fail "wrong image" # The other one is not muted.
 display=$(systemctl show -p MainPID --value ba-display)
-[ "$(ps -o user= -p "$display")" = ba-display ] || fail "wrong user"
-grep -q '^CapEff:	0000000000000000$' "/proc/$display/status" || fail "it has capabilities"
+check_process ba-display "$display"
 curl -fsS --unix-socket "$DISPLAY_SOCKET" http://localhost/-/healthy
 systemd-analyze security ba-display --no-pager | tail -1
 sed -i 's/name: here/name: renamed/' /etc/ba-display/ba-display.yml
@@ -100,8 +106,7 @@ systemctl enable --now ba-incident
 wait_for "ba-incident has the alert" incident_shows alerts '"alertname":"Muted"'
 incident_api incidents '{"title":"First","author":"test"}' >/dev/null
 incident=$(systemctl show -p MainPID --value ba-incident)
-[ "$(ps -o user= -p "$incident")" = ba-incident ] || fail "wrong user"
-grep -q '^CapEff:	0000000000000000$' "/proc/$incident/status" || fail "it has capabilities"
+check_process ba-incident "$incident"
 curl -fsS --unix-socket "$INCIDENT_SOCKET" http://localhost/-/healthy
 [ "$(stat -c '%a %U:%G' /var/lib/ba-incident /var/lib/ba-incident/ba-incident.db | tr '\n' ' ')" = "700 ba-incident:ba-incident 600 ba-incident:ba-incident " ] || fail "wrong permissions of the database"
 sleep 1 # Another name for the second backup.
@@ -123,8 +128,7 @@ wait_for "the product is degraded, even if the alert is muted" status_shows '"st
 status_correct unavailable
 wait_for "the correction is on the page" status_shows '"state":"unavailable"'
 status=$(systemctl show -p MainPID --value ba-status)
-[ "$(ps -o user= -p "$status")" = ba-status ] || fail "wrong user"
-grep -q '^CapEff:	0000000000000000$' "/proc/$status/status" || fail "it has capabilities"
+check_process ba-status "$status"
 curl -fsS --unix-socket "$STATUS_SOCKET" http://localhost/-/healthy
 [ "$(stat -c '%a %U:%G' /var/lib/ba-status /var/lib/ba-status/corrections.json | tr '\n' ' ')" = "700 ba-status:ba-status 600 ba-status:ba-status " ] || fail "wrong permissions of the storage"
 systemd-analyze security ba-status --no-pager | tail -1
@@ -142,8 +146,7 @@ systemctl enable --now ba-inventory
 wait_for "the update is on the page" inventory_shows '"size":"major"'
 wait_for "the alert of the update" notified ServiceUpdateAvailable
 inventory=$(systemctl show -p MainPID --value ba-inventory)
-[ "$(ps -o user= -p "$inventory")" = ba-inventory ] || fail "wrong user"
-grep -q '^CapEff:	0000000000000000$' "/proc/$inventory/status" || fail "it has capabilities"
+check_process ba-inventory "$inventory"
 curl -fsS --unix-socket "$INVENTORY_SOCKET" http://localhost/-/healthy
 systemd-analyze security ba-inventory --no-pager | tail -1
 sed -i 's/title: Here/title: Renamed/' /etc/ba-inventory/ba-inventory.yml
@@ -185,8 +188,7 @@ wait_for "another service is refused" action_result forbidden failed
 [ "$(systemctl show -p MainPID --value other)" = "$other" ] || fail "other is restarted"
 wait_for "sudo is refused" action_result sudo failed
 action=$(systemctl show -p MainPID --value ba-action)
-[ "$(ps -o user= -p "$action")" = ba-action ] || fail "wrong user"
-grep -q '^CapEff:	0000000000000000$' "/proc/$action/status" || fail "it has capabilities"
+check_process ba-action "$action"
 curl -fsS --unix-socket "$ACTION_SOCKET" http://localhost/-/healthy
 [ "$(stat -c '%a %U:%G' /var/lib/ba-action /var/lib/ba-action/actions.json | tr '\n' ' ')" = "700 ba-action:ba-action 600 ba-action:ba-action " ] || fail "wrong permissions of the storage"
 systemd-analyze security ba-action --no-pager | tail -1
