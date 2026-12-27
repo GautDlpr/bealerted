@@ -109,7 +109,14 @@ k wait --for=condition=Ready pod/server --timeout 2m >/dev/null || fail "no serv
 step "Install"
 cp "$(dirname "$0")/values.yaml" "$WORK/values.yaml"
 upgrade --wait --timeout 5m
+workloads=$(k get deployments,statefulsets -o json)
 for program in "${PROGRAMS[@]}"; do
+	# Only bealerted reads the rules from Kubernetes in this installation.
+	jq -e --arg program "$program" '
+		.items[] | select(.metadata.labels["app.kubernetes.io/name"] == $program) | .spec.template.spec |
+		.automountServiceAccountToken == ($program == "bealerted") and
+		all(.containers[]; .securityContext.readOnlyRootFilesystem == true)
+	' <<<"$workloads" >/dev/null || fail "check the service account token and read-only filesystem of $program"
 	version=$(docker run --rm "$program:dev" --version)
 	has "version=\"${version#* }\"" "$program" /metrics || fail "$program does not answer"
 	echo "ok: $program answers"
