@@ -1060,9 +1060,9 @@ ba-tool check --config bealerted.yml
 bealerted run --config bealerted.yml
 ```
 
-If you run `ba-tool check` and `bealerted` from different directories, use an absolute path
-for a data source's `tls.ca_file`. A relative path starts in the working directory for a
-data source and in the directory of `bealerted.yml` for `cluster.tls.ca_file`.
+For example, if you run `ba-tool check --config config/bealerted.yml` with `ca_file: ca.pem`,
+a data source looks for `ca.pem` in the working directory. The cluster looks for `config/ca.pem`.
+Use an absolute path for the data source if the service starts in another directory.
 
 If you already use vmalert or Alertmanager, `ba-tool` writes this file from their command, and tells what has no
 equivalent. Run it where the command starts. It never changes an existing file, nor shows a secret:
