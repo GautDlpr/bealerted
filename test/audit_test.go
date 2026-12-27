@@ -114,6 +114,44 @@ func TestAuditFile(t *testing.T) {
 	})
 }
 
+// A shorter retention takes effect on reload. Extending it later must not
+// bring the removed events back from disk.
+func TestAuditRetentionReload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "audit.jsonl")
+		const day = 24 * time.Hour
+		j, _ := openAudit(t, path, day)
+		j.Add(audit.Event{Action: "old"})
+		time.Sleep(2 * time.Hour)
+		j.Add(audit.Event{Action: "recent"})
+		events, _ := j.Since(0)
+		if len(events) != 2 {
+			t.Fatalf("got %d events before reload", len(events))
+		}
+
+		j.Keep(time.Hour)
+		if got := auditActions(t, j, audit.Query{}); got != "recent" {
+			t.Errorf("after reload: %q", got)
+		}
+		if j.Merge(events) {
+			t.Error("accepted expired or duplicate events from a peer")
+		}
+		j, _ = openAudit(t, path, day)
+		if got := auditActions(t, j, audit.Query{}); got != "recent" {
+			t.Errorf("after restart: %q", got)
+		}
+
+		j.Keep(0)
+		j.Add(audit.Event{Action: "disabled"})
+		j.Keep(day)
+		j.Add(audit.Event{Action: "new"})
+		j, _ = openAudit(t, path, day)
+		if got := auditActions(t, j, audit.Query{}); got != "new" {
+			t.Errorf("after enabling the journal again: %q", got)
+		}
+	})
+}
+
 func TestAuditOtherFormat(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "audit.jsonl")
 	for _, content := range []string{"{\"version\":2}\n", "text\n", `{"id":"x"}` + "\n"} {
