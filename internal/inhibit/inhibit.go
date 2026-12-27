@@ -97,11 +97,16 @@ func (i *Inhibitor) remove(fingerprint model.Fingerprint, a *alert.Alert) {
 
 // key identifies the values of the equal labels. A missing label is an empty one.
 func (r rule) key(set model.LabelSet) model.Fingerprint {
-	equal := make(model.LabelSet, len(r.Equal))
-	for _, name := range r.Equal {
-		equal[model.LabelName(name)] = set[model.LabelName(name)]
+	// SignatureForLabels sorts its arguments. Keep the rule's slice immutable.
+	var local [8]model.LabelName
+	names := local[:0]
+	if len(r.Equal) > len(local) {
+		names = make([]model.LabelName, 0, len(r.Equal))
 	}
-	return equal.Fingerprint()
+	for _, name := range r.Equal {
+		names = append(names, model.LabelName(name))
+	}
+	return model.Fingerprint(model.SignatureForLabels(model.Metric(set), names...))
 }
 
 // MutedBy returns the identifier of a firing alert that mutes the one with these labels,
