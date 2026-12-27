@@ -622,3 +622,32 @@ func BenchmarkHistoryFiringPage(b *testing.B) {
 		}
 	}
 }
+
+func TestHistorySmallFiringPages(t *testing.T) {
+	h := openHistory(t, "")
+	for i := range 503 {
+		h.add(fmt.Sprint("F", i), -time.Duration(i%9)*time.Minute, time.Hour)
+	}
+	all := h.list(history.Query{Firing: true, AllFiring: true, Limit: 17})
+	if len(all.Alerts) != 503 {
+		t.Fatal("incomplete reference page")
+	}
+	q := history.Query{Firing: true, Limit: 17}
+	offset := 0
+	for {
+		page := h.list(q)
+		for _, a := range page.Alerts {
+			if offset >= len(all.Alerts) || !a.Labels.Equal(all.Alerts[offset].Labels) {
+				t.Fatalf("unexpected alert at %d", offset)
+			}
+			offset++
+		}
+		if page.Next == "" {
+			break
+		}
+		q.Cursor = page.Next
+	}
+	if offset != len(all.Alerts) {
+		t.Fatalf("got %d alerts", offset)
+	}
+}

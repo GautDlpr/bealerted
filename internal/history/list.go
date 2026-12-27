@@ -201,16 +201,43 @@ func (s *Store) listFiring(ctx context.Context, q *Query, from cursor, now time.
 		list = append(list, *a)
 	}
 	s.mu.Unlock()
-	slices.SortFunc(list, func(a, b occurrence) int {
-		return cmp.Or(b.StartsAt.Compare(a.StartsAt), cmp.Compare(a.Fingerprint(), b.Fingerprint()))
-	})
 	more := len(list) > q.Limit && !q.AllFiring
-	if more {
-		list = list[:q.Limit]
+	if more && q.Limit <= len(list)/4 {
+		list = firstFiring(list, q.Limit)
+	} else {
+		slices.SortFunc(list, firingOrder)
+		if more {
+			list = list[:q.Limit]
+		}
 	}
 	alerts := make([]Alert, len(list))
 	for i := range list {
 		alerts[i] = newAlert(&list[i], time.Time{})
 	}
 	return alerts, more
+}
+
+func firingOrder(a, b occurrence) int {
+	return cmp.Or(b.StartsAt.Compare(a.StartsAt), cmp.Compare(a.Fingerprint(), b.Fingerprint()))
+}
+
+// firstFiring keeps a sorted page and batches candidates that can improve it.
+// Reuse the consumed part of the snapshot so unread entries stay intact.
+func firstFiring(list []occurrence, limit int) []occurrence {
+	page := list[:limit]
+	slices.SortFunc(page, firingOrder)
+	for _, a := range list[limit:] {
+		if firingOrder(a, page[limit-1]) >= 0 {
+			continue
+		}
+		page = append(page, a)
+		if len(page) == 2*limit {
+			slices.SortFunc(page, firingOrder)
+			page = page[:limit]
+		}
+	}
+	if len(page) > limit {
+		slices.SortFunc(page, firingOrder)
+	}
+	return page[:limit]
 }
