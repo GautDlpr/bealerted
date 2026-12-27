@@ -385,6 +385,58 @@ func TestRemoteWriteQueue(t *testing.T) {
 	})
 }
 
+func BenchmarkRecordingEmpty(b *testing.B) {
+	var input datasource.Result
+	for i := range 2000 {
+		input.Samples = append(input.Samples, sample(1, labels{"host": fmt.Sprint(i)}))
+	}
+	for _, partial := range []bool{false, true} {
+		b.Run(fmt.Sprintf("partial=%t", partial), func(b *testing.B) {
+			rule := evaluation.NewRecordingRule(&rules.Group{}, rules.Rule{Record: "job:up"})
+			if _, err := rule.Eval(evalTime, input); err != nil {
+				b.Fatal(err)
+			}
+			empty := datasource.Result{Partial: partial}
+			for b.Loop() {
+				got, err := rule.Eval(evalTime.Add(time.Minute), empty)
+				if err != nil || (partial && len(got) != 0) || (!partial && len(got) != 2000) {
+					b.Fatal("unexpected empty result", err)
+				}
+				if !partial {
+					if _, err := rule.Eval(evalTime, input); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRecordingEmptyResult(t *testing.T) {
+	rule := evaluation.NewRecordingRule(&rules.Group{}, rules.Rule{Record: "job:up"})
+	if _, err := rule.Eval(evalTime, result(sample(1, labels{"host": "a"}), sample(2, labels{"host": "b"}))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rule.Eval(evalTime.Add(time.Second), datasource.Result{Partial: true}); err != nil || len(got) != 0 {
+		t.Fatalf("partial result = %v, %v", got, err)
+	}
+	at := evalTime.Add(time.Minute)
+	stale, err := rule.Eval(at, none)
+	if err != nil || len(stale) != 2 {
+		t.Fatal(err)
+	}
+	if got, want := describeAll(stale), []string{"job:up{host=a} stale@60000", "job:up{host=b} stale@60000"}; !slices.Equal(got, want) {
+		t.Fatalf("stale series = %v, want %v", got, want)
+	}
+	stale[0].Samples = append(stale[0].Samples, remotewrite.Sample{})
+	if s := stale[1].Samples[0]; !s.Time.Equal(at) || math.Float64bits(s.Value) != math.Float64bits(remotewrite.Stale) {
+		t.Fatalf("unexpected stale sample: %v", s)
+	}
+	if got, err := rule.Eval(at.Add(time.Minute), none); err != nil || len(got) != 0 {
+		t.Fatalf("repeated stale markers = %v, %v", got, err)
+	}
+}
+
 func TestRecordingRule(t *testing.T) {
 	rule := evaluation.NewRecordingRule(&rules.Group{Name: "g", Limit: ptr(2), Labels: labels{"team": "ops", "env": "group"}},
 		rules.Rule{Record: "job:up", Labels: labels{"env": "prod", "drop": ""}})
