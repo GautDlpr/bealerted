@@ -942,11 +942,23 @@ Download the package or the archive of your system from the
 [latest release](https://github.com/bealerted/bealerted/releases/latest), or use the image
 `ghcr.io/bealerted/bealerted`. The
 [installation guide](https://bealerted.github.io/docs/installation.html) describes each one.
-For example, on Debian or Ubuntu:
+
+Before installing, you can use the GitHub CLI (`gh`) to verify that the release workflow
+built each file for the tag you chose. For Debian or Ubuntu on AMD64, replace `0.16.0`
+with the version you downloaded. The install command runs only if both checks pass.
 
 ```sh
-sudo apt install ./bealerted_*_amd64.deb ./ba-utils_*_amd64.deb
-bealerted --version
+version=0.16.0
+server="./bealerted_${version}_amd64.deb"
+utils="./ba-utils_${version}_amd64.deb"
+verify_package() {
+  gh attestation verify "$1" --repo bealerted/bealerted \
+    --signer-workflow bealerted/bealerted/.github/workflows/release.yml \
+    --source-ref "refs/tags/v$version"
+}
+verify_package "$server" && verify_package "$utils" &&
+  sudo apt install "$server" "$utils" &&
+  bealerted --version
 ```
 
 [`ba-utils`](#ba-utils) is optional: it has `ba-tool`, which the next commands use. Up to 0.6.1,
