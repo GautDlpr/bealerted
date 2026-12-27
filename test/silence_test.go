@@ -615,3 +615,44 @@ func TestMergeSilenceBatch(t *testing.T) {
 		t.Errorf("merged silences = %v", got)
 	}
 }
+
+func BenchmarkInhibitSource(b *testing.B) {
+	now := time.Now()
+	labels := model.LabelSet{"alertname": "Down", "host": "web01", "zone": "eu", "team": "infra"}
+	source := alert.New(model.Alert{Labels: labels, EndsAt: now.Add(time.Hour)}, now, false)
+	for _, equal := range [][]string{{"host"}, {"host", "zone", "team"}} {
+		b.Run(strings.Join(equal, "-"), func(b *testing.B) {
+			m, err := alertmanager.ParseMatcher("alertname=Down")
+			if err != nil {
+				b.Fatal(err)
+			}
+			tracker := inhibit.New([]alertmanager.InhibitRule{{Source: amlabels.Matchers{m}, Equal: equal}})
+			tracker.Add([]*alert.Alert{source})
+			target := model.LabelSet{"host": "web01", "zone": "eu", "team": "infra"}
+			for b.Loop() {
+				if tracker.Source(target, now) != source {
+					b.Fatal("source missing")
+				}
+			}
+		})
+	}
+}
+
+func TestInhibitEqualLabels(t *testing.T) {
+	now := time.Now()
+	equal := []string{"zone", "host", "a", "b", "c", "d", "e", "f", "g"}
+	tracker := inhibit.New([]alertmanager.InhibitRule{{Source: parseMatchers(t, "alertname=Down"), Equal: equal}})
+	source := alert.New(model.Alert{Labels: model.LabelSet{"alertname": "Down", "host": "db"}, EndsAt: now.Add(time.Hour)}, now, false)
+	tracker.Add([]*alert.Alert{source})
+	target := model.LabelSet{"host": "db", "zone": ""}
+	if tracker.Source(target, now) != source {
+		t.Fatal("missing and empty labels should match")
+	}
+	target["g"] = "other"
+	if tracker.Source(target, now) != nil {
+		t.Fatal("ignored last equal label")
+	}
+	if strings.Join(equal, ",") != "zone,host,a,b,c,d,e,f,g" {
+		t.Fatal("changed the configured order")
+	}
+}
