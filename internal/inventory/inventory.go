@@ -95,6 +95,8 @@ type Status struct {
 	// Running has the oldest version first. It is empty until it is read.
 	Running []Version `json:"running"`
 	Latest  *Release  `json:"latest,omitempty"`
+	// Notes tells that there is an update, whose release notes can be asked.
+	Notes bool `json:"notes,omitempty"`
 	// RunningCheck and LatestCheck tell how the last reads went. After a failure, the versions are
 	// those of the last success. The latter is nil if nobody looks for the latest version.
 	RunningCheck Check  `json:"runningCheck"`
@@ -133,6 +135,11 @@ type entry struct {
 	productRead           Check
 	// warned are the versions of the last alert about the maintenance.
 	warned []string
+	// notes are nil until they are read, and once the service is up to date.
+	notes        *Notes
+	notesFailing bool
+	// changed tells that the versions may be other ones.
+	changed chan struct{}
 }
 
 type inventory struct {
@@ -144,6 +151,7 @@ type inventory struct {
 	// gitHub is the one of the configuration.
 	gitHub  *gitHub
 	sources []*source
+	clients *clients
 	sender  *watch.Sender
 	content []byte
 	etag    string
@@ -172,6 +180,7 @@ type clients struct {
 	osv             *osv
 	endOfLife       *endOfLife
 	servers         []*watch.Source
+	notes           *cache[Notes]
 	// certificates are in the order of the addresses of each service.
 	certificates map[string][]*certificateReader
 }
@@ -230,6 +239,8 @@ func (c *Config) clients(log *slog.Logger) (*clients, error) {
 	if client, err = httpclient.New(c.OSV); err != nil {
 		errs = append(errs, fmt.Errorf("osv: %w", err))
 	}
+	all.notes = newCache[Notes](keep)
+	all.notes.forget = true
 	all.osv = &osv{client: client, cache: newCache[[]advisory](keep)}
 	if client, err = httpclient.New(c.EndOfLife); err != nil {
 		errs = append(errs, fmt.Errorf("endoflife: %w", err))
@@ -275,10 +286,10 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 			}
 		}
 	}
-	i.sources = clients.sources
+	i.sources, i.clients = clients.sources, clients
 	entries := make([]*entry, len(c.Services))
 	for k, s := range c.Services {
-		e := &entry{service: s}
+		e := &entry{service: s, changed: make(chan struct{}, 1)}
 		for _, one := range s.Certificates {
 			e.certificates = append(e.certificates, &endpoint{Endpoint: one})
 		}
@@ -291,6 +302,9 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 			}
 			if reflect.DeepEqual(old.service.Latest, s.Latest) {
 				e.latest, e.lastRead = old.latest, old.lastRead
+				if s.Notes {
+					e.notes, e.notesFailing = old.notes, old.notesFailing
+				}
 				if s.Latest != nil && s.Latest.GitHub != "" && !sameGitHub {
 					e.lastRead.done = false
 				}
@@ -335,6 +349,9 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 				release, err := clients.readLatest(ctx, &e.service)
 				return func() { e.latest = release }, err
 			})
+		}
+		if c.gathered(&e.service) {
+			i.loops.Go(func() { i.gather(ctx, room, clients, e) })
 		}
 		if v := e.service.Vulnerabilities; v != nil {
 			i.follow(ctx, room, e, &e.advisoriesRead, "the known vulnerabilities", c.RefreshLatest, min(c.RefreshLatest, retry), func(ctx context.Context) (func(), error) {
@@ -525,6 +542,7 @@ func (e *entry) status() Status {
 	}
 	if oldest, _ := parse(e.running[0].Version); oldest.compare(latest) < 0 {
 		one.State, one.Size = Update, oldest.size(latest)
+		one.Notes = s.Notes
 	}
 	return one
 }
@@ -558,6 +576,10 @@ func (i *inventory) render() {
 	view := View{Version: i.Version, Services: make([]Status, len(i.entries)), Servers: i.sender.Receivers()}
 	for k, e := range i.entries {
 		view.Services[k] = e.status()
+		select {
+		case e.changed <- struct{}{}:
+		default:
+		}
 		if len(view.Servers) > 0 {
 			view.Services[k].Level = view.Services[k].level(e.service.Levels)
 		}
@@ -589,6 +611,7 @@ func (i *inventory) Handle(mux *http.ServeMux) {
 		i.mu.Unlock()
 		send(w, r, content, etag)
 	})
+	mux.HandleFunc("GET "+apiPath+"notes", i.serveNotes)
 	mux.HandleFunc("GET "+apiPath+"session", func(w http.ResponseWriter, r *http.Request) {
 		content, _ := json.Marshal(accounts.SessionOf(r)) // It cannot fail.
 		send(w, r, content, "")
