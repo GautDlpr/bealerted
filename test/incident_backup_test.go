@@ -133,14 +133,25 @@ func testIncidentBackup(t *testing.T, database string, others ...func(t *testing
 			t.Fatalf("place = %+v", p)
 		}
 	})
-	files, err := filepath.Glob(filepath.Join(directory, "*"))
-	if err != nil || len(files) != 2 {
-		t.Fatalf("files = %q, %v", files, err)
+	// Check both the automatic and manual backups, including after a restore.
+	latest := func(t *testing.T, dir string, want int) string {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(dir, "*"))
+		if err != nil || len(files) != want {
+			t.Fatalf("files = %q, want %d backups, %v", files, want, err)
+		}
+		for _, path := range files {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0o600 {
+				t.Errorf("%s: mode = %04o, want 0600", path, got)
+			}
+		}
+		return files[len(files)-1]
 	}
-	last := files[1]
-	if info, err := os.Stat(last); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("mode = %v, %v", info.Mode(), err)
-	}
+	last := latest(t, directory, 2)
 	text := unzip(t, readFile(t, last))
 	if !strings.HasPrefix(text, `{"format":"ba-incident","schema":7,"program":"1.2.3","at":"`) {
 		t.Errorf("header = %.100s", text)
@@ -163,8 +174,8 @@ func testIncidentBackup(t *testing.T, database string, others ...func(t *testing
 			if p := b.place("directory"); p.Error != "" || len(p.Backups) != 1 {
 				t.Fatalf("place = %+v", p)
 			}
-			copied, _ := filepath.Glob(filepath.Join(again, "*"))
-			if got := lines(unzip(t, readFile(t, copied[0]))); withoutSilences(got) != withoutSilences(lines(text)) {
+			copied := latest(t, again, 1)
+			if got := lines(unzip(t, readFile(t, copied))); withoutSilences(got) != withoutSilences(lines(text)) {
 				t.Errorf("copy = %s\nwant %s", got, lines(text))
 			}
 			// The identifiers continue.
