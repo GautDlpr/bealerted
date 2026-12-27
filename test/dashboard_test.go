@@ -217,6 +217,17 @@ const (
 	byAnInteval = `"silencedBy":[],"inhibitedBy":[],"mutedBy":["night"]`
 )
 
+func TestDashboardInhibitorOrder(t *testing.T) {
+	hidden := fakeAlert(`{"alertname":"Hidden"}`, "2026-01-01T08:00:00Z", `"inhibitedBy":["missing","alertname:Down","alertname:Down"]`)
+	down := fakeAlert(`{"alertname":"Down"}`, "2026-01-01T08:00:00Z", free)
+	server := newFakeServer(t, "["+fakeGroup("ops", hidden)+","+fakeGroup("team", down, hidden)+"]")
+	b := startBoard(t, `servers: [{name: one, url: "`+server.URL+`/prefix"}]`+"\n")
+	b.wait("Down firing: one=firing", "Hidden inhibited: one=inhibited")
+	if got := b.page().Alerts[1].Servers[0].InhibitedBy; !slices.Equal(got, []string{"Down", "missing"}) {
+		t.Fatalf("inhibitors = %v", got)
+	}
+}
+
 func TestDashboardMerge(t *testing.T) {
 	paris := newFakeServer(t, "["+fakeGroup("ops",
 		fakeAlert(`{"alertname":"Both","level":"HIGH"}`, "2026-01-01T10:00:00Z", oneSilence),
