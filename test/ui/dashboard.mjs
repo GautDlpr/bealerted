@@ -15,9 +15,18 @@ const file = (name, content) => { fs.writeFileSync(path.join(directory, name), c
 const children = {}
 async function start(name, program, port, ...args) {
   const child = children[name] = spawn(path.join(programs, program), ['run', ...args], { cwd: directory, stdio: ['ignore', 'ignore', 'pipe'] })
-  child.stderr.on('data', data => fs.appendFileSync(path.join(directory, 'log'), name + ' ' + data))
+  // With port zero, use the address the child actually bound. A log line can span chunks.
+  let startup = ''
+  child.stderr.on('data', data => {
+    fs.appendFileSync(path.join(directory, 'log'), name + ' ' + data)
+    if (!port) {
+      startup += data
+      const found = startup.match(/msg=listening address=127\.0\.0\.1:(\d+)\s/)
+      if (found) port = Number(found[1])
+    }
+  })
   for (let i = 0; i < 100; i++) {
-    if (await fetch(`http://127.0.0.1:${port}/-/ready`).then(r => r.ok, () => false)) return
+    if (port && await fetch(`http://127.0.0.1:${port}/-/ready`).then(r => r.ok, () => false)) return port
     await sleep(50)
   }
   throw new Error(name + ' does not start: ' + fs.readFileSync(path.join(directory, 'log')))
@@ -31,7 +40,7 @@ const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString()
 const later = new Date(Date.now() + 3600000).toISOString()
 const alert = (labels, summary, minutes, more = {}) => ({ labels, annotations: summary ? { summary } : {}, startsAt: ago(minutes), endsAt: later, ...more })
 
-const [paris, lyon, board] = [await freePort(), await freePort(), await freePort()]
+let paris, lyon, board
 const routing = file('routing.yml', `route:
   receiver: ops
   group_by: [alertname]
@@ -41,15 +50,14 @@ time_intervals: [{name: never, time_intervals: [{years: ["2000"]}]}]
 inhibit_rules: [{source_matchers: [alertname="HostDown"], target_matchers: [alertname="HostUnreachable"], equal: [host]}]
 receivers: [{name: ops}, {name: office}]
 `)
-const servers = external => `servers:
+const servers = (port, external = '') => `servers:
   - {name: paris, url: "http://127.0.0.1:${paris}"${external}}
   - {name: lyon, url: "http://127.0.0.1:${lyon}"}
 refresh_interval: 1s
-web: {listen: "127.0.0.1:${board}"}
+web: {listen: "127.0.0.1:${port}"}
 `
 // Of the password: secret.
 const hash = '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau'
-const config = file('ba-dashboard.yml', servers(`, external_url: "https://alerts.example.com/paris"`))
 
 const disks = Array.from({ length: 8 }, (_, i) => alert({ alertname: 'DiskFull', level: 'critical', team: 'infra', datacenter: 'paris', host: `db-${i + 1}` }, `The disk of db-${i + 1} is full at ${90 + i}%`, 200 + i))
 const inParis = [
@@ -95,14 +103,15 @@ const visit = hash => page.go(`http://127.0.0.1:${board}/ba-dashboard/?${++visit
 try {
   page = await open()
   ;({ click, fill, has, hasNot } = tools(page))
-  await Promise.all([
-    start('paris', 'bealerted', paris, '--alertmanager-config', routing, '--listen', `127.0.0.1:${paris}`, '--storage-path', ''),
-    start('lyon', 'bealerted', lyon, '--alertmanager-config', routing, '--listen', `127.0.0.1:${lyon}`, '--storage-path', ''),
+  ;[paris, lyon] = await Promise.all([
+    start('paris', 'bealerted', 0, '--alertmanager-config', routing, '--listen', '127.0.0.1:0', '--storage-path', ''),
+    start('lyon', 'bealerted', 0, '--alertmanager-config', routing, '--listen', '127.0.0.1:0', '--storage-path', ''),
   ])
   await post(paris, 'alerts', inParis)
   await post(lyon, 'alerts', inLyon)
   await post(paris, 'silences', { matchers: [{ name: 'alertname', value: 'BackupLate', isRegex: false }], startsAt: ago(0), endsAt: later, createdBy: 'alex', comment: 'Known, see https://example.com/ticket ' + attack })
-  await start('board', 'ba-dashboard', board, '--config', config)
+  const config = file('ba-dashboard.yml', servers(0, `, external_url: "https://alerts.example.com/paris"`))
+  board = await start('board', 'ba-dashboard', 0, '--config', config)
 
   const steps = {
     async 'cards: once for each alert, the most serious first'() {
@@ -328,7 +337,7 @@ try {
         })
       }).listen(other, '127.0.0.1')
       try {
-        const users = file('provider.yml', servers('').replace(`127.0.0.1:${board}`, `127.0.0.1:${port}`) + `accounts:
+        const users = file('provider.yml', servers(port) + `accounts:
   oidc: {name: Example, issuer: "${issuer}", client_id: board, client_secret: x, redirect_url: "${address}/api/ba-dashboard/v1/oidc-callback", editors: [ops]}
 `)
         await start('provider', 'ba-dashboard', port, '--config', users)
@@ -383,7 +392,7 @@ try {
     },
     async 'accounts: log in, read only, log out'() {
       const port = await freePort()
-      const users = file('accounts.yml', servers('').replace(`127.0.0.1:${board}`, `127.0.0.1:${port}`) + `accounts:
+      const users = file('accounts.yml', servers(port) + `accounts:
   users:
     - {name: alice, password_hash: "${hash}", role: editor}
     - {name: bob, password_hash: "${hash}"}
@@ -464,7 +473,7 @@ database: {path: "${path.join(directory, 'incidents.db')}"}
 accounts: {users: [{name: board, password_hash: "${hash}", role: editor}]}
 web: {listen: "127.0.0.1:${tickets}"}
 `))
-      await start('incidents', 'ba-dashboard', port, '--config', file('incidents.yml', servers('').replace(`127.0.0.1:${board}`, `127.0.0.1:${port}`) +
+      await start('incidents', 'ba-dashboard', port, '--config', file('incidents.yml', servers(port) +
         `incidents: {url: "http://127.0.0.1:${tickets}", external_url: "http://127.0.0.1:${tickets}", basic_auth: {username: board, password: secret}}\n`))
       const press = name => page.js(`document.querySelector(${JSON.stringify(`[aria-label="${name}"]`)}).click()`)
       const boxes = () => page.js(`[...document.querySelectorAll('.choose input')].map(e => [e.checked, e.disabled].join())`)
@@ -529,7 +538,7 @@ accounts: {users: [{name: board, password_hash: "${hash}", role: editor}]}
 actions:
 ${one('restart', 'Restart the worker', 'QueueStuck')}${one('strange', attack, 'Strange')}web: {listen: "127.0.0.1:${acting}"}
 `))
-      await start('approvals', 'ba-dashboard', port, '--config', file('approvals.yml', servers('').replace(`127.0.0.1:${board}`, `127.0.0.1:${port}`) + `accounts:
+      await start('approvals', 'ba-dashboard', port, '--config', file('approvals.yml', servers(port) + `accounts:
   users:
     - {name: alice, password_hash: "${hash}", role: editor}
     - {name: bob, password_hash: "${hash}"}
