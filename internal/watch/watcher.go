@@ -196,12 +196,12 @@ func (w *Watcher) Update(ctx context.Context, c Config, before func()) error {
 	w.mu.Unlock()
 	ctx, w.stop = context.WithCancel(ctx)
 	for _, s := range sources {
-		w.loops.Go(func() { w.watch(ctx, s, c.Refresh) })
+		w.loops.Go(func() { w.watch(ctx, s, c.Refresh, len(sources) > 1) })
 	}
 	return nil
 }
 
-func (w *Watcher) watch(ctx context.Context, s *Source, interval time.Duration) {
+func (w *Watcher) watch(ctx context.Context, s *Source, interval time.Duration, multiple bool) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var done chan struct{}
@@ -209,6 +209,9 @@ func (w *Watcher) watch(ctx context.Context, s *Source, interval time.Duration) 
 		a, err := s.read(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if multiple && err == nil {
+			a.prepareKeys()
 		}
 		w.store(s, a, err)
 		if done != nil {
@@ -272,6 +275,29 @@ func (w *Watcher) render() {
 	w.changed(state)
 }
 
+// prepareKeys runs before taking the watcher lock. With a single server there is
+// no other server's refresh to reuse them, so the merge computes them directly.
+func (a *answer) prepareKeys() {
+	a.alertKeys = make([]alertKey, len(a.alerts))
+	for i := range a.alerts {
+		a.alertKeys[i] = a.alerts[i].mergeKey()
+	}
+	a.silenceKeys = make([]string, len(a.silences))
+	for i := range a.silences {
+		a.silenceKeys[i] = a.silences[i].mergeKey()
+	}
+}
+
+type alertKey struct {
+	labels, id string
+}
+
+func (a *sourceAlert) mergeKey() alertKey {
+	data, _ := json.Marshal(a.labels) // Sorted by name. Texts have no error.
+	sum := sha256.Sum256(data)
+	return alertKey{string(data), hex.EncodeToString(sum[:8])}
+}
+
 // merge gathers the alerts of the servers: those with the same labels are the same one. What
 // the servers that answer tell wins over what the others told.
 func merge(sources []*Source) []*Alert {
@@ -287,19 +313,22 @@ func merge(sources []*Source) []*Alert {
 			}
 			for i := range s.result.alerts {
 				a := &s.result.alerts[i]
-				data, _ := json.Marshal(a.labels) // Sorted by name. Texts have no error.
-				key := string(data)
-				e, exists := found[key]
+				var key alertKey
+				if s.result.alertKeys != nil {
+					key = s.result.alertKeys[i]
+				} else {
+					key = a.mergeKey()
+				}
+				e, exists := found[key.labels]
 				if !exists {
-					sum := sha256.Sum256(data)
 					e = entry{&Alert{
-						ID: hex.EncodeToString(sum[:8]), Labels: a.labels, Annotations: a.annotations, State: a.state,
+						ID: key.id, Labels: a.labels, Annotations: a.annotations, State: a.state,
 						Level: levelOf(a.labels), StartsAt: a.startsAt, Outdated: outdated,
-					}, key}
+					}, key.labels}
 					if e.Annotations == nil {
 						e.Annotations = map[string]string{}
 					}
-					found[key] = e
+					found[key.labels] = e
 				}
 				if outdated == e.Outdated {
 					if rank(states, a.state) < rank(states, e.State) {

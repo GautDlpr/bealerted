@@ -50,6 +50,10 @@ type answer struct {
 	// silences are those that are not over. The server has none if it only evaluates rules.
 	silences   []ServerSilence
 	canSilence bool
+	// Other servers can refresh while this answer stays the same. Keep its merge
+	// keys until the answer is replaced.
+	alertKeys   []alertKey
+	silenceKeys []string
 }
 
 // result is what is known of a server.

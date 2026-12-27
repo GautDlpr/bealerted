@@ -1,7 +1,13 @@
 package test
 
 import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	amlabels "github.com/prometheus/alertmanager/pkg/labels"
 
@@ -40,5 +46,51 @@ func BenchmarkWatchMatches(b *testing.B) {
 		if !a.Matches(ms) {
 			b.Fatal("no match")
 		}
+	}
+}
+
+func BenchmarkWatchRefresh(b *testing.B) {
+	alerts, silences := make([]string, 2000), make([]string, 500)
+	for i := range alerts {
+		alerts[i] = fakeAlert(fmt.Sprintf(`{"alertname":"High","host":"db-%d","team":"infra","level":"high"}`, i), "2026-01-01T10:00:00Z", free)
+	}
+	for i := range silences {
+		silences[i] = fmt.Sprintf(`{"id":"s%d","matchers":[{"name":"host","value":"db-%d"}],"comment":"maintenance","createdBy":"ops","endsAt":"2030-01-01T00:00:00Z"}`, i, i)
+	}
+	for _, name := range []string{"busy", "quiet"} {
+		b.Run(name, func(b *testing.B) {
+			busy := newFakeServer(b, "["+fakeGroup("ops", alerts...)+"]")
+			text := "[" + strings.Join(silences, ",") + "]"
+			busy.silences.Store(&text)
+			quiet := newFakeServer(b, "[]")
+			config := watch.Config{Refresh: time.Hour}
+			for id, f := range map[string]*fakeServer{"quiet": quiet, "busy": busy} {
+				u, err := url.Parse(f.URL + "/prefix")
+				if err != nil {
+					b.Fatal(err)
+				}
+				s := watch.Server{Name: id, Addresses: []*url.URL{u}}
+				s.Connection.Timeout = 5 * time.Second
+				config.Servers = append(config.Servers, s)
+			}
+			ctx, cancel := context.WithCancel(b.Context())
+			var state watch.State
+			w := watch.New(slog.New(slog.DiscardHandler), func(s watch.State) { state = s })
+			defer w.Wait()
+			defer cancel()
+			if err := w.Update(ctx, config, func() {}); err != nil {
+				b.Fatal(err)
+			}
+			w.Refresh(ctx)
+			source := w.Source(name)
+			for b.Loop() {
+				source.Refresh(ctx)
+			}
+			cancel()
+			w.Wait()
+			if len(state.Alerts) != len(alerts) || len(state.Silences) != len(silences) || len(watch.Problems(state.Servers)) > 0 {
+				b.Fatal("unexpected state", len(state.Alerts), len(state.Silences), state.Servers)
+			}
+		})
 	}
 }
