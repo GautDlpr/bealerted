@@ -270,23 +270,36 @@ func readReceivedAlerts(ctx context.Context, client *httpclient.Client, silences
 	if groups == nil {
 		return nil, errOther
 	}
-	list := []*sourceAlert{}
-	found, names := map[string]*sourceAlert{}, map[string]string{}
-	inhibitors, silencers := map[string][]string{}, map[string][]string{}
+	known := make(map[string]Silence, len(silences))
+	for _, s := range silences {
+		known[s.ID] = Silence{s.ID, s.CreatedBy, s.Comment, s.EndsAt}
+	}
+	// Reserve one slot per fingerprint in first-seen order, even across groups.
+	found := map[string]int{}
+	for _, group := range groups {
+		for i := range group.Alerts {
+			id := group.Alerts[i].Fingerprint
+			if _, ok := found[id]; !ok {
+				found[id] = len(found)
+			}
+		}
+	}
+	list := make([]sourceAlert, len(found))
 	for _, group := range groups {
 		for _, a := range group.Alerts {
-			one := found[a.Fingerprint]
-			if one == nil {
-				one = &sourceAlert{labels: a.Labels, annotations: a.Annotations, startsAt: a.StartsAt, link: a.GeneratorURL, state: muted}
+			one := &list[found[a.Fingerprint]]
+			if one.state == "" {
+				*one = sourceAlert{labels: a.Labels, annotations: a.Annotations, startsAt: a.StartsAt, link: a.GeneratorURL, state: muted, inhibitors: a.Status.InhibitedBy}
 				for _, r := range a.Receivers {
 					one.receivers = append(one.receivers, r.Name)
 				}
 				slices.Sort(one.receivers)
 				one.receivers = slices.Compact(one.receivers)
-				found[a.Fingerprint] = one
-				list = append(list, one)
-				names[a.Fingerprint] = a.Labels["alertname"]
-				inhibitors[a.Fingerprint], silencers[a.Fingerprint] = a.Status.InhibitedBy, a.Status.SilencedBy
+				for _, id := range a.Status.SilencedBy {
+					s := known[id]
+					s.ID = id // It may be newer than the list, which was read before.
+					one.silences = append(one.silences, s)
+				}
 			}
 			switch {
 			case len(a.Status.SilencedBy) > 0:
@@ -299,27 +312,18 @@ func readReceivedAlerts(ctx context.Context, client *httpclient.Client, silences
 			one.intervals = append(one.intervals, a.Status.MutedBy...)
 		}
 	}
-	known := map[string]Silence{}
-	for _, s := range silences {
-		known[s.ID] = Silence{s.ID, s.CreatedBy, s.Comment, s.EndsAt}
-	}
-	result := make([]sourceAlert, 0, len(list))
-	for fingerprint, a := range found {
-		for _, id := range silencers[fingerprint] {
-			s := known[id]
-			s.ID = id // It may be newer than the list, which was read before.
-			a.silences = append(a.silences, s)
-		}
-		for _, id := range inhibitors[fingerprint] {
-			a.inhibitors = append(a.inhibitors, cmp.Or(names[id], id))
+	// A source may appear after the alert it inhibits.
+	for i := range list {
+		a := &list[i]
+		for j, id := range a.inhibitors {
+			if source, ok := found[id]; ok {
+				a.inhibitors[j] = cmp.Or(list[source].labels["alertname"], id)
+			}
 		}
 		for _, texts := range []*[]string{&a.intervals, &a.inhibitors} {
 			slices.Sort(*texts)
 			*texts = slices.Compact(*texts)
 		}
 	}
-	for _, a := range list {
-		result = append(result, *a)
-	}
-	return result, nil
+	return list, nil
 }
