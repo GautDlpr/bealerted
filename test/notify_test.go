@@ -286,7 +286,8 @@ func TestNotifyRefused(t *testing.T) {
 	am := newAlertmanager(t, 400)
 	m := newNotifier(t, slog.New(slog.NewTextHandler(&logs, nil)), nil, am.URL)
 	m.Send(firing("a"))
-	start(m)()
+	// Immediate cancellation can interrupt the first response and make Flush retry.
+	m.Flush()
 	if am.count() != 1 || !strings.Contains(logs.String(), "alerts refused") {
 		t.Errorf("%d requests, logs = %s", am.count(), &logs)
 	}
