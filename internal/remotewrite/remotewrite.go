@@ -3,11 +3,11 @@
 package remotewrite
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -87,12 +87,20 @@ func (w *Writer) Write(series ...Series) {
 
 func (w *Writer) encode(series []Series) [][]byte {
 	encoded := make([][]byte, len(series))
+	var labels []label
 	for i, s := range series {
-		labels := maps.Clone(w.labels)
-		if labels == nil {
-			labels = map[string]string{}
+		labels = labels[:0]
+		for name, value := range w.labels {
+			if _, overridden := s.Labels[name]; !overridden && value != "" {
+				labels = append(labels, label{name, value})
+			}
 		}
-		maps.Copy(labels, s.Labels)
+		for name, value := range s.Labels {
+			if value != "" {
+				labels = append(labels, label{name, value})
+			}
+		}
+		slices.SortFunc(labels, func(a, b label) int { return cmp.Compare(a.name, b.name) })
 		encoded[i] = encode(labels, s.Samples)
 	}
 	return encoded
@@ -274,29 +282,43 @@ func (s *sender) post(ctx context.Context, batch [][]byte) (*httpclient.Response
 	})
 }
 
-// encode returns a TimeSeries message.
-func encode(labels map[string]string, samples []Sample) []byte {
-	var series []byte
-	for _, name := range slices.Sorted(maps.Keys(labels)) {
-		if labels[name] == "" {
-			continue
-		}
-		var label []byte
-		label = protowire.AppendTag(label, 1, protowire.BytesType)
-		label = protowire.AppendString(label, name)
-		label = protowire.AppendTag(label, 2, protowire.BytesType)
-		label = protowire.AppendString(label, labels[name])
-		series = protowire.AppendTag(series, 1, protowire.BytesType)
-		series = protowire.AppendBytes(series, label)
+type label struct{ name, value string }
+
+func (l label) size() int {
+	return protowire.SizeTag(1) + protowire.SizeBytes(len(l.name)) + protowire.SizeTag(2) + protowire.SizeBytes(len(l.value))
+}
+
+func sampleSize(timestamp uint64) int {
+	return protowire.SizeTag(1) + protowire.SizeFixed64() + protowire.SizeTag(2) + protowire.SizeVarint(timestamp)
+}
+
+// encode writes the nested messages directly into one TimeSeries buffer.
+func encode(labels []label, samples []Sample) []byte {
+	size := 0
+	for _, l := range labels {
+		size += protowire.SizeTag(1) + protowire.SizeBytes(l.size())
 	}
 	for _, sample := range samples {
-		var b []byte
-		b = protowire.AppendTag(b, 1, protowire.Fixed64Type)
-		b = protowire.AppendFixed64(b, math.Float64bits(sample.Value))
-		b = protowire.AppendTag(b, 2, protowire.VarintType)
-		b = protowire.AppendVarint(b, uint64(sample.Time.UnixMilli())) //nolint:gosec // Encoding of an int64.
+		timestamp := uint64(sample.Time.UnixMilli()) //nolint:gosec // Encoding of an int64.
+		size += protowire.SizeTag(2) + protowire.SizeBytes(sampleSize(timestamp))
+	}
+	series := make([]byte, 0, size)
+	for _, l := range labels {
+		series = protowire.AppendTag(series, 1, protowire.BytesType)
+		series = protowire.AppendVarint(series, uint64(l.size()))
+		series = protowire.AppendTag(series, 1, protowire.BytesType)
+		series = protowire.AppendString(series, l.name)
 		series = protowire.AppendTag(series, 2, protowire.BytesType)
-		series = protowire.AppendBytes(series, b)
+		series = protowire.AppendString(series, l.value)
+	}
+	for _, sample := range samples {
+		timestamp := uint64(sample.Time.UnixMilli()) //nolint:gosec // Encoding of an int64.
+		series = protowire.AppendTag(series, 2, protowire.BytesType)
+		series = protowire.AppendVarint(series, uint64(sampleSize(timestamp)))
+		series = protowire.AppendTag(series, 1, protowire.Fixed64Type)
+		series = protowire.AppendFixed64(series, math.Float64bits(sample.Value))
+		series = protowire.AppendTag(series, 2, protowire.VarintType)
+		series = protowire.AppendVarint(series, timestamp)
 	}
 	return series
 }
