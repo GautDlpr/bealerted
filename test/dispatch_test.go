@@ -564,3 +564,39 @@ func TestDispatchFilteredGroupLabels(t *testing.T) {
 		t.Errorf("filtered alerts: %v", got)
 	}
 }
+
+func BenchmarkDispatchUnchanged(b *testing.B) {
+	var d dispatch.Dispatcher
+	now := time.Now()
+	list := make([]dispatch.Sent, 10000)
+	for i := range list {
+		list[i] = dispatch.Sent{Group: fmt.Sprint(i), At: now, ExpiresAt: now.Add(time.Hour)}
+	}
+	d.Restore(list)
+	initial, version := d.Since(0)
+	if len(initial) != len(list) {
+		b.Fatal("missing initial notifications")
+	}
+	for b.Loop() {
+		next, v := d.Since(version)
+		if next == nil || len(next) != 0 || version != v {
+			b.Fatal("unexpected notification delta")
+		}
+	}
+}
+
+func TestDispatchAfterUnchanged(t *testing.T) {
+	var d dispatch.Dispatcher
+	now := time.Now()
+	one := dispatch.Sent{Group: "a", At: now, ExpiresAt: now.Add(time.Hour)}
+	d.Restore([]dispatch.Sent{one})
+	_, v := d.Since(0)
+	if list, next := d.Since(v); list == nil || len(list) != 0 || next != v {
+		t.Fatalf("unchanged = %#v, %d", list, next)
+	}
+	one.Group = "b"
+	d.Merge([]dispatch.Sent{one})
+	if list, next := d.Since(v); len(list) != 1 || list[0].Group != "b" || next <= v {
+		t.Fatalf("delta = %#v, %d", list, next)
+	}
+}

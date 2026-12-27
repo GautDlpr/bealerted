@@ -285,6 +285,9 @@ func (t *Tracker) Since(changes uint64) ([]Saved, uint64) {
 	now := time.Now().Round(0)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if changes == t.changes {
+		return nil, t.changes
+	}
 	return t.export(now, func(e *entry) bool { return e.version > changes && t.unstable(e, now) }), t.changes
 }
 

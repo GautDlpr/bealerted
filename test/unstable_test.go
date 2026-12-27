@@ -22,6 +22,26 @@ import (
 // Three starts in one hour, then 30 minutes of calm.
 var threeStarts = unstable.Settings{Starts: 3, Within: time.Hour, Calm: 30 * time.Minute}
 
+func BenchmarkUnstableUnchanged(b *testing.B) {
+	tracker := unstable.New(threeStarts)
+	now := time.Now()
+	saved := make([]unstable.Saved, 10000)
+	for i := range saved {
+		saved[i] = unstable.Saved{Labels: model.LabelSet{"instance": model.LabelValue(fmt.Sprint(i))}, ChangedAt: now, Since: now}
+	}
+	tracker.Restore(saved, nil)
+	list, version := tracker.Since(0)
+	if len(list) != len(saved) {
+		b.Fatal("missing initial changes")
+	}
+	for b.Loop() {
+		next, v := tracker.Since(version)
+		if next != nil || v != version {
+			b.Fatal("unexpected change")
+		}
+	}
+}
+
 func newUnstableGrouping(t *testing.T, config string) (*grouping, *unstable.Tracker) {
 	t.Helper()
 	g := newGrouping(t, config)

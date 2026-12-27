@@ -164,6 +164,9 @@ func (s *Store) Add(one *Silence) bool {
 func (s *Store) Since(changes uint64) ([]*Silence, uint64) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if changes == s.changes {
+		return nil, changes
+	}
 	var list []*Silence
 	for _, one := range s.silences {
 		if s.versions[one.ID].change > changes {
