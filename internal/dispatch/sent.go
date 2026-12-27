@@ -1,6 +1,8 @@
 package dispatch
 
 import (
+	"encoding/binary"
+	"encoding/hex"
 	"maps"
 	"slices"
 	"time"
@@ -148,18 +150,34 @@ func (l sentLog) record(id sentID, state sentState, memory map[string]string, ve
 	l[id] = state
 }
 
-// merge takes the notifications of another instance that are newer. It tells whether there
+// mergeSent takes the notifications of another instance that are newer. It tells whether there
 // are some.
-func (l sentLog) merge(list []Sent, now time.Time, version uint64) bool {
-	merged := false
-	for id, state := range importSent(list) {
-		if last, exists := l[id]; now.Before(state.expires) && (!exists || state.at.After(last.at)) {
-			state.version = version
-			l[id] = state
-			merged = true
+func (d *Dispatcher) mergeSent(list []Sent, now time.Time, version uint64) bool {
+	// Keep only the last entry per channel and group, as in the stored log.
+	pending := map[sentID]*Sent{}
+	if len(d.sent) == 0 {
+		pending = make(map[sentID]*Sent, len(list))
+	}
+	for i := range list {
+		s := &list[i]
+		id := sentID{s.Group, s.Receiver, s.Channel, s.Index}
+		if last, exists := d.sent[id]; now.Before(s.ExpiresAt) && (!exists || s.At.After(last.at)) {
+			pending[id] = s
+		} else {
+			delete(pending, id)
 		}
 	}
-	return merged
+	if d.sent == nil {
+		d.sent = make(sentLog, len(pending))
+	}
+	for id, s := range pending {
+		d.sent[id] = sentState{
+			at: s.At, expires: s.ExpiresAt,
+			firing: importFingerprints(s.Firing), resolved: importFingerprints(s.Resolved),
+			unstable: importFingerprints(s.Unstable), memory: s.Memory, version: version,
+		}
+	}
+	return len(pending) > 0
 }
 
 // Sent is what a channel knows about a group, in a form that can be stored.
@@ -192,20 +210,13 @@ func (l sentLog) export(now time.Time, version uint64) []Sent {
 	return list
 }
 
-func importSent(list []Sent) sentLog {
-	l := make(sentLog, len(list))
-	for _, s := range list {
-		l[sentID{s.Group, s.Receiver, s.Channel, s.Index}] = sentState{
-			at: s.At, expires: s.ExpiresAt, firing: importFingerprints(s.Firing), resolved: importFingerprints(s.Resolved), unstable: importFingerprints(s.Unstable), memory: s.Memory,
-		}
-	}
-	return l
-}
-
 func (f fingerprints) export() []string {
 	list := make([]string, 0, len(f))
 	for fingerprint := range f {
-		list = append(list, fingerprint.String())
+		// Match model.Fingerprint.String's 16 lowercase hex digits.
+		var raw [8]byte
+		binary.BigEndian.PutUint64(raw[:], uint64(fingerprint))
+		list = append(list, hex.EncodeToString(raw[:]))
 	}
 	slices.Sort(list)
 	return list

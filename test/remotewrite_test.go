@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -201,6 +202,38 @@ func runOnce(w *remotewrite.Writer) {
 	w.Flush()
 }
 
+func BenchmarkRemoteWriteBatch(b *testing.B) {
+	w := newWriter(b, slog.New(slog.DiscardHandler), "http://localhost/w")
+	many := make([]remotewrite.Series, 1000)
+	for i := range many {
+		many[i] = series("cpu", 1, 2, 3)
+		many[i].Labels["host"] = fmt.Sprint(i)
+	}
+	for b.Loop() {
+		w.Write(many...)
+	}
+	if w.Status()[0].Pending == 0 {
+		b.Fatal("no samples queued")
+	}
+}
+
+func TestRemoteWriteLabelOverrides(t *testing.T) {
+	storage := newStorage(t)
+	w := newWriter(t, slog.New(slog.DiscardHandler), storage.URL)
+	a, b := series("m", 1), series("n", 2)
+	a.Labels["host"] = ""
+	a.Labels["long"] = strings.Repeat("x", 130)
+	a.Samples[0].Time = time.UnixMilli(-1)
+	w.Write(a, b)
+	runOnce(w)
+	delete(a.Labels, "host")
+	a.Labels["region"] = "eu"
+	b.Labels["host"], b.Labels["region"] = "external", "eu"
+	if got := storage.all(); len(got) != 1 || !slices.Equal(got[0], describeAll([]remotewrite.Series{a, b})) {
+		t.Fatalf("requests = %v", got)
+	}
+}
+
 func TestRemoteWriteRequest(t *testing.T) {
 	storage := newStorage(t)
 	w := newWriter(t, slog.New(slog.DiscardHandler), storage.URL+"/prefix/api/v1/write")
@@ -217,6 +250,57 @@ func TestRemoteWriteRequest(t *testing.T) {
 	if storage.path != "/prefix/api/v1/write" || h.Get("Content-Encoding") != "snappy" || h.Get("Content-Type") != "application/x-protobuf" ||
 		h.Get("X-Prometheus-Remote-Write-Version") != "0.1.0" {
 		t.Errorf("path = %s, headers = %v", storage.path, h)
+	}
+}
+
+func BenchmarkRemoteWriteDrain(b *testing.B) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	w := newWriter(b, slog.New(slog.DiscardHandler), server.URL)
+	many := make([]remotewrite.Series, 50000)
+	one := series("up", 1)
+	one.Labels["instance"] = strings.Repeat("x", 500)
+	for i := range many {
+		many[i] = one
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for b.Loop() {
+		w.Write(many...)
+		w.Flush()
+		if got := w.Status()[0]; got.Pending != 0 || got.Dropped != 0 {
+			b.Fatalf("queue = %+v", got)
+		}
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	b.ReportMetric(float64(after.HeapAlloc)-float64(before.HeapAlloc), "retained-B")
+	runtime.KeepAlive(w)
+	runtime.KeepAlive(many)
+}
+
+func TestRemoteWriteDrainAfterRetry(t *testing.T) {
+	storage := newStorage(t, 503)
+	log := slog.New(slog.DiscardHandler)
+	first := newWriter(t, log, storage.URL)
+	first.Write(series("a", 1))
+	first.Flush()
+	if got := first.Status()[0].Pending; got != 1 {
+		t.Fatalf("pending after 503 = %d", got)
+	}
+	first.Write(series("b", 2))
+	next := newWriter(t, log, storage.URL)
+	next.Adopt(first)
+	next.Flush()
+	next.Write(series("c", 3))
+	next.Flush()
+	a, b, c := "a{host=external,region=eu} 1@0", "b{host=external,region=eu} 2@0", "c{host=external,region=eu} 3@0"
+	if got := storage.all(); !reflect.DeepEqual(got, [][]string{{a}, {a, b}, {c}}) {
+		t.Fatalf("requests = %v", got)
 	}
 }
 
@@ -299,6 +383,58 @@ func TestRemoteWriteQueue(t *testing.T) {
 			t.Errorf("unexpected queue order: first %s, last %s", requests[0][0], last[len(last)-1])
 		}
 	})
+}
+
+func BenchmarkRecordingEmpty(b *testing.B) {
+	var input datasource.Result
+	for i := range 2000 {
+		input.Samples = append(input.Samples, sample(1, labels{"host": fmt.Sprint(i)}))
+	}
+	for _, partial := range []bool{false, true} {
+		b.Run(fmt.Sprintf("partial=%t", partial), func(b *testing.B) {
+			rule := evaluation.NewRecordingRule(&rules.Group{}, rules.Rule{Record: "job:up"})
+			if _, err := rule.Eval(evalTime, input); err != nil {
+				b.Fatal(err)
+			}
+			empty := datasource.Result{Partial: partial}
+			for b.Loop() {
+				got, err := rule.Eval(evalTime.Add(time.Minute), empty)
+				if err != nil || (partial && len(got) != 0) || (!partial && len(got) != 2000) {
+					b.Fatal("unexpected empty result", err)
+				}
+				if !partial {
+					if _, err := rule.Eval(evalTime, input); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRecordingEmptyResult(t *testing.T) {
+	rule := evaluation.NewRecordingRule(&rules.Group{}, rules.Rule{Record: "job:up"})
+	if _, err := rule.Eval(evalTime, result(sample(1, labels{"host": "a"}), sample(2, labels{"host": "b"}))); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := rule.Eval(evalTime.Add(time.Second), datasource.Result{Partial: true}); err != nil || len(got) != 0 {
+		t.Fatalf("partial result = %v, %v", got, err)
+	}
+	at := evalTime.Add(time.Minute)
+	stale, err := rule.Eval(at, none)
+	if err != nil || len(stale) != 2 {
+		t.Fatal(err)
+	}
+	if got, want := describeAll(stale), []string{"job:up{host=a} stale@60000", "job:up{host=b} stale@60000"}; !slices.Equal(got, want) {
+		t.Fatalf("stale series = %v, want %v", got, want)
+	}
+	stale[0].Samples = append(stale[0].Samples, remotewrite.Sample{})
+	if s := stale[1].Samples[0]; !s.Time.Equal(at) || math.Float64bits(s.Value) != math.Float64bits(remotewrite.Stale) {
+		t.Fatalf("unexpected stale sample: %v", s)
+	}
+	if got, err := rule.Eval(at.Add(time.Minute), none); err != nil || len(got) != 0 {
+		t.Fatalf("repeated stale markers = %v, %v", got, err)
+	}
 }
 
 func TestRecordingRule(t *testing.T) {

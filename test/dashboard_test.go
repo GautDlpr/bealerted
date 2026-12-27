@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -407,6 +409,66 @@ func TestDashboardCluster(t *testing.T) {
 	}
 }
 
+// A view gives its alerts, muted or not, and hides none from the page.
+func TestDashboardViews(t *testing.T) {
+	paris := newFakeServer(t, "["+fakeGroup("ops",
+		fakeAlert(`{"alertname":"Disk","team":"db","severity":"page"}`, "2026-01-01T10:00:00Z", free),
+		fakeAlert(`{"alertname":"Slow","team":"db","level":"low"}`, "2026-01-01T09:00:00Z", free),
+		fakeAlert(`{"alertname":"Odd","team":"dba"}`, "2026-01-01T08:00:00Z", free))+"]")
+	lyon := newFakeServer(t, "["+fakeGroup("ops", fakeAlert(`{"alertname":"Lyon","team":"web","level":"high"}`, "2026-01-01T10:00:00Z", free))+"]")
+	servers := `servers: [{name: paris, url: "` + paris.URL + `/prefix"}, {name: lyon, url: "` + lyon.URL + `/prefix"}]` + "\ngroup_by: [team]\n"
+	b := startBoard(t, servers+`views:
+  - {name: db, title: Databases, matchers: [team="db"], group_by: [alertname, host]}
+  - {name: serious, min_level: high}
+  - {name: lyon, servers: [lyon], group_by: []}
+  - {name: regexp, matchers: ['team=~"db|we"', 'alertname!="Slow"']}
+  - {name: missing, matchers: ['level=""', 'severity=""']}
+  - {name: nothing, matchers: [team=x]}
+`)
+	views := func() string {
+		page := b.page()
+		var lines []string
+		for _, v := range page.Views {
+			var names []string
+			for _, i := range v.Alerts {
+				names = append(names, page.Alerts[i].Labels["alertname"])
+			}
+			lines = append(lines, fmt.Sprintf("%s|%s|%s|%s|%s|%s: %s", v.Name, v.Title, v.Matchers, v.MinLevel, strings.Join(v.Servers, ","), strings.Join(v.GroupBy, ","), strings.Join(names, ",")))
+		}
+		return strings.Join(lines, "\n")
+	}
+	want := `db|Databases|{team="db"}|||alertname,host: Disk,Slow
+serious|serious||high||team: Disk,Lyon
+lyon|lyon|||lyon|: Lyon
+regexp|regexp|{team=~"db|we",alertname!="Slow"}|||team: Disk
+missing|missing|{level="",severity=""}|||team: Odd
+nothing|nothing|{team="x"}|||team: `
+	waitFor(t, "the alerts", func() bool { return len(b.page().Alerts) == 4 })
+	if got := views(); got != want {
+		t.Errorf("views:\n%s\nwant\n%s", got, want)
+	}
+	// An outage keeps the alerts in their views.
+	paris.status.Store(500)
+	waitFor(t, "the outage", func() bool { return b.page().Alerts[0].Outdated })
+	if got := views(); got != want {
+		t.Errorf("during an outage:\n%s", got)
+	}
+	// A reload changes the views at once, without an answer of the server.
+	b.configure(servers + "views: [{name: web, matchers: [team=web]}]\n")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the new views", func() bool { return views() == `web|web|{team="web"}|||team: Lyon` })
+	b.configure(servers)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "no view", func() bool { return views() == "" })
+	if _, body := b.ask("GET", "/api/ba-dashboard/v1/alerts"); !strings.Contains(body, `"views":[]`) {
+		t.Errorf("without views: %s", body)
+	}
+}
+
 func TestDashboardReload(t *testing.T) {
 	paris := newFakeServer(t, "["+fakeGroup("ops", fakeAlert(`{"alertname":"Paris"}`, "2026-01-01T10:00:00Z", free))+"]")
 	lyon := newFakeServer(t, "["+fakeGroup("ops", fakeAlert(`{"alertname":"Lyon"}`, "2026-01-01T09:00:00Z", free))+"]")
@@ -506,7 +568,7 @@ func TestDashboardWeb(t *testing.T) {
 			todo = append(todo, found[1])
 		}
 	}
-	if len(seen) != 14 {
+	if len(seen) != 15 {
 		t.Errorf("files = %v", seen)
 	}
 }
@@ -549,6 +611,10 @@ servers:
 		t.Errorf("group_by = %v, %v", c.GroupBy, err)
 	}
 
+	if code, stdout, stderr := check(valid + "views: [{name: a}, {name: b-1, servers: [b]}]\n"); code != 0 || !strings.Contains(stdout, "servers: 3, views: 2,") {
+		t.Errorf("views: code %d: %s%s", code, stdout, stderr)
+	}
+
 	one := "servers: [{name: a, url: 'http://a'}]\n"
 	if code, _, stderr := check(one + "read_only: true\nactions: [{name: b, url: 'http://b'}]"); code != 0 { // They are only shown.
 		t.Errorf("read-only: code %d: %s", code, stderr)
@@ -588,7 +654,17 @@ servers:
 		one + "incidents: {url: 'http://hidden:x@b'}":                           "must not hold credentials",
 		one + "incidents: {url: 'http://b', external_url: 'http://b?hidden=1'}": "invalid external_url",
 		one + "incidents: {url: 'https://b', tls: {ca_file: missing}}":          "incidents: open ",
-		one + "rules: []": `unknown field "rules"`,
+		one + "views: a":                                      "views must be a list",
+		one + "views: [a]":                                    "view must be a mapping",
+		one + "views: [{title: A}]":                           "name is required",
+		one + "views: [{name: A b}]":                          `view "A b": invalid name`,
+		one + "views: [{name: a}, {name: a}]":                 `view "a" is defined twice`,
+		one + "views: [{name: a, matchers: ['team=~\"(\"']}]": `view "a": invalid matchers`,
+		one + "views: [{name: a, min_level: x}]":              "invalid min_level, want critical, high, medium, low",
+		one + "views: [{name: a, servers: [b]}]":              `view "a": unknown server "b"`,
+		one + "views: [{name: a, group_by: [x, x]}]":          "group_by must have different names",
+		one + "views: [{name: a, state: muted}]":              `unknown field "state" in view`,
+		one + "rules: []":                                     `unknown field "rules"`,
 	} {
 		code, stdout, stderr := check(content)
 		if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "hidden") {
@@ -602,7 +678,7 @@ func TestDashboardCommandLine(t *testing.T) {
 	if code, stdout := baDashboard(t.Context(), logs, "--version"); code != 0 || stdout != "ba-dashboard 1.2.3\n" {
 		t.Errorf("version: code %d: %s", code, stdout)
 	}
-	for _, args := range [][]string{{}, {"other"}, {"run"}, {"check"}, {"run", "--config", "x", "y"}, {"run", "--other"}} {
+	for _, args := range [][]string{{}, {"other"}, {"run"}, {"check"}, {"run", "--config", "x", "y"}, {"run", "--other"}, {"check", "--config", "x", "--listen", ":0"}} {
 		logs := &safeBuffer{}
 		if code, _ := baDashboard(t.Context(), logs, args...); code != 2 || !strings.Contains(logs.String(), "Usage: ba-dashboard <command>") {
 			t.Errorf("%q: code %d: %s", args, code, logs)
@@ -613,6 +689,43 @@ func TestDashboardCommandLine(t *testing.T) {
 		if code, _ := baDashboard(t.Context(), logs, command, "--config", filepath.Join(t.TempDir(), "missing.yml")); code != 1 || !strings.Contains(logs.String(), "missing.yml") {
 			t.Errorf("%s: code %d: %s", command, code, logs)
 		}
+	}
+}
+
+// TestProgramListen gives the address on the command line, as the Helm chart does.
+func TestProgramListen(t *testing.T) {
+	address, other := freeAddress(t), freeAddress(t)
+	config := filepath.Join(t.TempDir(), "board.yml")
+	write := func(readOnly string) {
+		if err := os.WriteFile(config, []byte("servers: [{name: paris, url: http://127.0.0.1:1}]\nread_only: "+readOnly+"\nweb: {listen: "+strconv.Quote(other)+"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("false")
+	logs := &safeBuffer{}
+	stop := runInBackground(func(ctx context.Context) {
+		if code := dashboard.Run(ctx, []string{"run", "--config", config, "--listen", address}, "1.2.3", io.Discard, logs); code != 0 {
+			t.Errorf("code %d: %s", code, logs)
+		}
+	})
+	t.Cleanup(stop)
+	b := &board{t: t, config: config, url: "http://" + address, logs: logs, client: &http.Client{Timeout: 5 * time.Second}}
+	waitFor(t, "start", func() bool { return strings.Contains(logs.String(), "msg=started") })
+
+	// The address of the configuration is not another address: it needs no restart.
+	write("true")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the new configuration", func() bool { return b.page().ReadOnly })
+	if connection, err := net.DialTimeout("tcp", other, time.Second); err == nil {
+		_ = connection.Close()
+		t.Error("the address of the configuration is used")
+	}
+
+	logs = &safeBuffer{}
+	if code := dashboard.Run(t.Context(), []string{"run", "--config", config, "--listen", "nothing"}, "1.2.3", io.Discard, logs); code != 1 || !strings.Contains(logs.String(), "nothing") {
+		t.Errorf("wrong address: code %d: %s", code, logs)
 	}
 }
 
