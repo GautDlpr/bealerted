@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -86,22 +87,26 @@ func parseCursor(text string) (cursor, error) {
 	return c, nil
 }
 
-func (q *Query) matches(a *Alert) bool {
+func (q *Query) matches(a *Alert, all *bytes.Buffer) bool {
 	if !q.Matchers.Matches(a.Labels) || !q.To.IsZero() && a.StartsAt.After(q.To) || !q.From.IsZero() && !a.EndsAt.IsZero() && a.EndsAt.Before(q.From) {
 		return false
 	}
 	if len(q.Words) == 0 {
 		return true
 	}
-	var all strings.Builder
+	all.Reset()
 	for name, value := range a.Labels {
-		all.WriteString(string(name) + ": " + string(value) + "\n")
+		all.WriteString(string(name))
+		all.WriteString(": ")
+		all.WriteString(string(value))
+		all.WriteByte('\n')
 	}
 	for _, value := range a.Annotations {
-		all.WriteString(string(value) + "\n")
+		all.WriteString(string(value))
+		all.WriteByte('\n')
 	}
-	text := strings.ToLower(all.String())
-	return !slices.ContainsFunc(q.Words, func(word string) bool { return !strings.Contains(text, word) })
+	text := bytes.ToLower(all.Bytes())
+	return !slices.ContainsFunc(q.Words, func(word string) bool { return !bytes.Contains(text, []byte(word)) })
 }
 
 // List gives a page of the history.
@@ -154,13 +159,14 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	if !q.Resolved {
 		return page, nil
 	}
+	var scratch bytes.Buffer
 	count := 0
 	err := s.log.read(next.before, q.From, func(a Alert, after position) bool {
 		if count++; count > maxRead || ctx.Err() != nil {
 			page.Next, page.Reached = cursor{before: after}.String(), a.EndsAt
 			return false
 		}
-		if !q.matches(&a) {
+		if !q.matches(&a, &scratch) {
 			return true
 		}
 		if len(page.Alerts) >= q.Limit {
@@ -177,6 +183,7 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 func (s *Store) listFiring(ctx context.Context, q *Query, from cursor, now time.Time) ([]Alert, bool) {
 	// Snapshot each occurrence, including its current receivers, before unlocking.
 	// Only materialize the full API records for the requested page.
+	var scratch bytes.Buffer
 	var list []occurrence
 	unfiltered := len(q.Words) == 0 && len(q.Matchers) == 0 && q.From.IsZero() && q.To.IsZero()
 	s.mu.Lock()
@@ -194,7 +201,7 @@ func (s *Store) listFiring(ctx context.Context, q *Query, from cursor, now time.
 		}
 		if !unfiltered {
 			one := newAlert(a, time.Time{})
-			if !q.matches(&one) {
+			if !q.matches(&one, &scratch) {
 				continue
 			}
 		}

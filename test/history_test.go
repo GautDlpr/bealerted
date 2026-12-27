@@ -598,6 +598,10 @@ func BenchmarkHistoryWords(b *testing.B) {
 func TestHistorySearchWords(t *testing.T) {
 	h := openHistory(t, "")
 	h.add("Échec", -time.Minute, time.Hour)
+	h.add("Success", -2*time.Minute, time.Hour)
+	if got := h.list(history.Query{Words: []string{"Échec", "Success"}}); len(got.Alerts) != 0 {
+		t.Fatal("words from different alerts matched")
+	}
 	words := []string{"ALERTNAME", "ÉCHEC"}
 	if page := h.list(history.Query{Words: words}); len(page.Alerts) != 1 || !slices.Equal(words, []string{"ALERTNAME", "ÉCHEC"}) {
 		t.Errorf("words %v, page %+v", words, page)
