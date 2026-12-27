@@ -123,8 +123,17 @@ database: ` + database + "\n"
 	if one := last().Sends[0]; one.Author != "robin" || one.Error != "" || len(one.Channels) != 2 || !one.Channels[1].Sent {
 		t.Errorf("send = %+v", one)
 	}
-	if a, c := len(customers.all()), len(flaky.all()); a != 3 || c != 2 || !strings.Contains(flaky.all()[1].raw, `"title":"Trouvé: Payments"`) {
-		t.Errorf("%d and %d requests: %s", a, c, flaky.all()[1].raw)
+	sent, retried := customers.all(), flaky.all()
+	if len(sent) != 3 || len(retried) != 2 {
+		t.Fatalf("%d customer and %d partner requests", len(sent), len(retried))
+	}
+	// The retry and the new destination get the same public message, without the
+	// internal title, the operator who retried it or a later status.
+	wantMessage := fmt.Sprintf(`{"version":"1","type":"message","title":"Trouvé: Payments","text":"Found","url":"","details":{"incident":"%d","status":"identified","title":"Payments"}}`, i.ID)
+	for _, request := range []chatRequest{sent[1], sent[2], retried[0], retried[1]} {
+		if strings.TrimSpace(request.raw) != wantMessage {
+			t.Errorf("message = %s, want %s", request.raw, wantMessage)
+		}
 	}
 
 	for request, want := range map[string]string{
