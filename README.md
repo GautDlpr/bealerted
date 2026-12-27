@@ -968,6 +968,35 @@ sudo apt install ./bealerted_*_amd64.deb ./ba-utils_*_amd64.deb
 bealerted --version
 ```
 
+<details>
+<summary>Optional: verify the downloads before installing</summary>
+
+To check that the release workflow built a file for the tag you chose, sign in to a GitHub
+account with `gh auth login`. For example, from the directory with the two Debian packages
+for AMD64, replace `0.16.0` with the version you downloaded.
+
+```sh
+version=0.16.0
+verify_package() {
+  gh attestation verify "$1" --repo bealerted/bealerted \
+    --signer-workflow bealerted/bealerted/.github/workflows/release.yml \
+    --source-ref "refs/tags/v$version"
+}
+verify_package "bealerted_${version}_amd64.deb" &&
+  verify_package "ba-utils_${version}_amd64.deb"
+```
+
+Without a GitHub account, download `sha256sums.txt` from the same release into the same
+directory. This detects a damaged download. It cannot prove who built the files.
+
+```sh
+sha256sum --check --ignore-missing sha256sums.txt
+```
+
+Check that every file you intend to install passed verification.
+
+</details>
+
 [`ba-utils`](#ba-utils) is optional: it has `ba-tool`, which the next commands use. Up to 0.6.1,
 there is no such package, and `check` is a command of `bealerted`.
 
