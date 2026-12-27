@@ -201,6 +201,38 @@ func runOnce(w *remotewrite.Writer) {
 	w.Flush()
 }
 
+func BenchmarkRemoteWriteBatch(b *testing.B) {
+	w := newWriter(b, slog.New(slog.DiscardHandler), "http://localhost/w")
+	many := make([]remotewrite.Series, 1000)
+	for i := range many {
+		many[i] = series("cpu", 1, 2, 3)
+		many[i].Labels["host"] = fmt.Sprint(i)
+	}
+	for b.Loop() {
+		w.Write(many...)
+	}
+	if w.Status()[0].Pending == 0 {
+		b.Fatal("no samples queued")
+	}
+}
+
+func TestRemoteWriteLabelOverrides(t *testing.T) {
+	storage := newStorage(t)
+	w := newWriter(t, slog.New(slog.DiscardHandler), storage.URL)
+	a, b := series("m", 1), series("n", 2)
+	a.Labels["host"] = ""
+	a.Labels["long"] = strings.Repeat("x", 130)
+	a.Samples[0].Time = time.UnixMilli(-1)
+	w.Write(a, b)
+	runOnce(w)
+	delete(a.Labels, "host")
+	a.Labels["region"] = "eu"
+	b.Labels["host"], b.Labels["region"] = "external", "eu"
+	if got := storage.all(); len(got) != 1 || !slices.Equal(got[0], describeAll([]remotewrite.Series{a, b})) {
+		t.Fatalf("requests = %v", got)
+	}
+}
+
 func TestRemoteWriteRequest(t *testing.T) {
 	storage := newStorage(t)
 	w := newWriter(t, slog.New(slog.DiscardHandler), storage.URL+"/prefix/api/v1/write")
