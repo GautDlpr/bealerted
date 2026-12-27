@@ -684,10 +684,16 @@ func BenchmarkDispatchExport(b *testing.B) {
 func TestDispatchExportFingerprints(t *testing.T) {
 	var d dispatch.Dispatcher
 	now := time.Now()
-	d.Restore([]dispatch.Sent{{Group: "a", At: now, ExpiresAt: now.Add(time.Hour), Firing: []string{"FFFFFFFFFFFFFFFF", "1", "0", "00000000000000aB"}}})
+	d.Restore([]dispatch.Sent{{
+		Group: "a", At: now, ExpiresAt: now.Add(time.Hour),
+		Firing:   []string{"FFFFFFFFFFFFFFFF", "1", "0", "00000000000000aB"},
+		Resolved: []string{"ABCD", "2"}, Unstable: []string{"AB", "1"},
+	}})
 	sent, _ := d.Since(0)
 	want := []string{"0000000000000000", "0000000000000001", "00000000000000ab", "ffffffffffffffff"}
-	if len(sent) != 1 || !slices.Equal(sent[0].Firing, want) {
+	if len(sent) != 1 || !slices.Equal(sent[0].Firing, want) ||
+		!slices.Equal(sent[0].Resolved, []string{"0000000000000002", "000000000000abcd"}) ||
+		!slices.Equal(sent[0].Unstable, []string{"0000000000000001", "00000000000000ab"}) {
 		t.Fatalf("export = %+v", sent)
 	}
 }
