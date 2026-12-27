@@ -267,9 +267,9 @@ func (d *Dispatcher) Snapshot() ([]*alert.Alert, []Sent) {
 func (d *Dispatcher) Restore(sent []Sent) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.sent = sentLog{}
+	d.sent = nil
 	d.changes++
-	d.sent.merge(sent, time.Now(), d.changes)
+	d.mergeSent(sent, time.Now(), d.changes)
 }
 
 // Since returns the notifications after a number of changes, and the current number.
@@ -283,7 +283,7 @@ func (d *Dispatcher) Since(changes uint64) ([]Sent, uint64) {
 func (d *Dispatcher) Merge(sent []Sent) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !d.sent.merge(sent, time.Now(), d.changes+1) {
+	if !d.mergeSent(sent, time.Now(), d.changes+1) {
 		return false
 	}
 	d.changes++

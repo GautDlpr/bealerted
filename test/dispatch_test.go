@@ -315,6 +315,59 @@ func TestDispatch(t *testing.T) {
 	}
 }
 
+func dispatchBatch() []dispatch.Sent {
+	now := time.Now()
+	list := make([]dispatch.Sent, 5000)
+	for i := range list {
+		list[i] = dispatch.Sent{Group: fmt.Sprint(i), At: now, ExpiresAt: now.Add(time.Hour), Firing: []string{"00000000000000ff", "0123456789abcdef"}}
+	}
+	return list
+}
+
+func BenchmarkDispatchRestore(b *testing.B) {
+	var d dispatch.Dispatcher
+	list := dispatchBatch()
+	for b.Loop() {
+		d.Restore(list)
+	}
+}
+
+func BenchmarkDispatchMergeKnown(b *testing.B) {
+	var d dispatch.Dispatcher
+	list := dispatchBatch()
+	d.Restore(list)
+	for b.Loop() {
+		if d.Merge(list) {
+			b.Fatal("unexpected change")
+		}
+	}
+}
+
+func TestDispatchMergeDuplicates(t *testing.T) {
+	var d dispatch.Dispatcher
+	now := time.Now()
+	old := dispatch.Sent{Group: "a", At: now, ExpiresAt: now.Add(time.Hour)}
+	d.Restore([]dispatch.Sent{old})
+	newer := old
+	newer.At = now.Add(time.Minute)
+	newer.Firing = []string{"00000000000000ab"}
+	expired := newer
+	expired.ExpiresAt = now.Add(-time.Minute)
+	version := d.Changes()
+	for _, last := range []dispatch.Sent{old, expired} {
+		if d.Merge([]dispatch.Sent{newer, last}) || d.Changes() != version {
+			t.Fatal("an earlier duplicate replaced the last entry")
+		}
+	}
+	if !d.Merge([]dispatch.Sent{old, newer}) {
+		t.Fatal("newer last entry ignored")
+	}
+	got, _ := d.Since(version)
+	if len(got) != 1 || !slices.Equal(got[0].Firing, newer.Firing) {
+		t.Fatalf("delta = %+v", got)
+	}
+}
+
 func TestDispatchUpdate(t *testing.T) {
 	const second, minute = time.Second, time.Minute
 	update := func(g *grouping, route string) {
