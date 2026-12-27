@@ -96,23 +96,33 @@ type MergedSilence struct {
 	Targets     []Target          `json:"targets"`
 }
 
+func (one *ServerSilence) mergeKey() string {
+	matchers := make([]string, len(one.Matchers))
+	for i, m := range one.Matchers {
+		matchers[i] = fmt.Sprintf("%q %q %t %t", m.Name, m.Value, m.IsRegex, m.IsEqual == nil || *m.IsEqual)
+	}
+	slices.Sort(matchers)
+	// An Alertmanager only keeps the milliseconds.
+	key := fmt.Sprintf("%q %d %q %q %q %q", matchers, one.EndsAt.UnixMilli(), one.CreatedBy, one.Comment, one.Status.State, one.Annotations)
+	// A pending start is scheduled, not the time the server received the silence.
+	if one.Status.State == "pending" {
+		key += fmt.Sprintf(" %d", one.StartsAt.UnixMilli())
+	}
+	return key
+}
+
 // mergeSilences gathers the silences that differ only by their server. Each server has its own
 // start, as it replaces one in the past.
 func mergeSilences(sources []*Source) []*MergedSilence {
 	found := map[string]*MergedSilence{}
 	list := []*MergedSilence{}
 	for _, s := range sources {
-		for _, one := range s.result.silences {
-			matchers := make([]string, len(one.Matchers))
-			for i, m := range one.Matchers {
-				matchers[i] = fmt.Sprintf("%q %q %t %t", m.Name, m.Value, m.IsRegex, m.IsEqual == nil || *m.IsEqual)
-			}
-			slices.Sort(matchers)
-			// An Alertmanager only keeps the milliseconds.
-			key := fmt.Sprintf("%q %d %q %q %q %q", matchers, one.EndsAt.UnixMilli(), one.CreatedBy, one.Comment, one.Status.State, one.Annotations)
-			// A pending start is scheduled, not the time the server received the silence.
-			if one.Status.State == "pending" {
-				key += fmt.Sprintf(" %d", one.StartsAt.UnixMilli())
+		for i, one := range s.result.silences {
+			var key string
+			if s.result.silenceKeys != nil {
+				key = s.result.silenceKeys[i]
+			} else {
+				key = one.mergeKey()
 			}
 			merged := found[key]
 			if merged == nil {

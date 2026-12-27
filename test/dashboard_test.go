@@ -165,7 +165,7 @@ type fakeServer struct {
 	login            string
 }
 
-func newFakeServer(t *testing.T, groups string) *fakeServer {
+func newFakeServer(t testing.TB, groups string) *fakeServer {
 	t.Helper()
 	f := &fakeServer{}
 	none := "[]"
