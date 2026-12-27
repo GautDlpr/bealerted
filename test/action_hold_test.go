@@ -172,9 +172,17 @@ func TestActionMaintenanceDoubt(t *testing.T) {
 	s.change(func() { s.query = strings.Replace(oneSeries, `"instance":"q:1"`, "", 1) })
 	answer.Store(now(`{"name":"instance","value":"node-2"}`))
 	b.waitAction("a", "stopped 1/1 success")
-	if got := b.waitAction("sum", "held 0/1"); !strings.HasPrefix(got.Hold, "the maintenance #7 is in progress: W") || strings.Contains(got.Hold, "\x1b") {
-		t.Errorf("hold: %q", got.Hold)
-	}
+	// Both responses hold sum. Wait until it has seen the valid maintenance.
+	waitFor(t, "sum held by maintenance #7", func() bool {
+		got := b.actions()["sum"]
+		if !strings.HasPrefix(got.Hold, "the maintenance #7 is in progress: W") {
+			return false
+		}
+		if got.State != "held" || got.Runs != 0 || got.MaxRuns != 1 || len(got.History) != 0 || strings.Contains(got.Hold, "\x1b") {
+			t.Errorf("unexpected maintenance hold: %+v", got)
+		}
+		return true
+	})
 	answer.Store(`{"maintenances":[]}`)
 	b.waitAction("sum", "stopped 1/1 success")
 	if runs() != 2 {
