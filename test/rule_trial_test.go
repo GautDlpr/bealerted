@@ -186,6 +186,43 @@ func TestRuleTrial(t *testing.T) {
 	}
 }
 
+func TestRuleTrialGraphLimit(t *testing.T) {
+	const count = 15
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if expr := r.FormValue("query"); expr == "1" || expr == "up" {
+			_, _ = io.WriteString(w, emptyVector)
+			return
+		}
+		from, err := time.Parse(time.RFC3339Nano, r.FormValue("start"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		// Only the last two series fire. The graph also has the ones below the threshold.
+		first := count - 2
+		if r.FormValue("query") == "cpu" {
+			first = 0
+		}
+		var series []string
+		for i := first; i < count; i++ {
+			series = append(series, fmt.Sprintf(`{"metric":{"__name__":"cpu","host":"%d"},"values":[[%d,"%d"],[%d,"%d"]]}`, i, from.Unix(), i, from.Add(time.Minute).Unix(), i))
+		}
+		_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[%s]}}`, strings.Join(series, ","))
+	}))
+	defer server.Close()
+	r := startService(t, "evaluation_interval: 1m\ndatasources: [{name: prom, type: prometheus, url: '"+server.URL+"'}]\n", map[string]string{"r.yml": ruleGroup("g", "alert: A, expr: up")})
+	got := r.try("expr", "cpu > 12", "datasource", "prom", "range", "1h")
+	if got.Total != count || len(got.Series) != 10 {
+		t.Fatalf("got %d of %d series, graph error %q", len(got.Series), got.Total, got.GraphError)
+	}
+	for i, host := range []int{13, 14, 0, 1, 2, 3, 4, 5, 6, 7} {
+		line := got.Series[i]
+		if line.Labels["host"] != strconv.Itoa(host) || len(line.Values) != 61 || line.Values[1] != evaluation.GraphValue(host) {
+			t.Errorf("series %d: %+v, want host %d", i, line, host)
+		}
+	}
+}
+
 func TestRuleTrialErrors(t *testing.T) {
 	server := newGraphServer(t)
 	many := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
