@@ -346,3 +346,19 @@ func TestNoisyHTTP(t *testing.T) {
 		t.Errorf("without history: status %d: %s", status, body)
 	}
 }
+
+func BenchmarkNoisyReport(b *testing.B) {
+	var r noisyReader
+	for i := range 2000 {
+		name := fmt.Sprintf("alertname=Rule%04d", i)
+		for j := range 5 {
+			r.add(name, time.Duration(j+1)*time.Hour, time.Minute)
+		}
+	}
+	for b.Loop() {
+		report := r.report(nil)
+		if report.Total != 10000 || len(report.Frequent) != 20 || len(report.Short) != 20 || report.Short[19].Name != "Rule0019" || len(report.Frequent[0].Suggestions) == 0 {
+			b.Fatal("unexpected report")
+		}
+	}
+}

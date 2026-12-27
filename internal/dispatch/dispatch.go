@@ -276,6 +276,9 @@ func (d *Dispatcher) Restore(sent []Sent) {
 func (d *Dispatcher) Since(changes uint64) ([]Sent, uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if changes == d.changes {
+		return []Sent{}, changes
+	}
 	return d.sent.export(time.Now(), changes), d.changes
 }
 

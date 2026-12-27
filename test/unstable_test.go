@@ -22,6 +22,26 @@ import (
 // Three starts in one hour, then 30 minutes of calm.
 var threeStarts = unstable.Settings{Starts: 3, Within: time.Hour, Calm: 30 * time.Minute}
 
+func BenchmarkUnstableUnchanged(b *testing.B) {
+	tracker := unstable.New(threeStarts)
+	now := time.Now()
+	saved := make([]unstable.Saved, 10000)
+	for i := range saved {
+		saved[i] = unstable.Saved{Labels: model.LabelSet{"instance": model.LabelValue(fmt.Sprint(i))}, ChangedAt: now, Since: now}
+	}
+	tracker.Restore(saved, nil)
+	list, version := tracker.Since(0)
+	if len(list) != len(saved) {
+		b.Fatal("missing initial changes")
+	}
+	for b.Loop() {
+		next, v := tracker.Since(version)
+		if next != nil || v != version {
+			b.Fatal("unexpected change")
+		}
+	}
+}
+
 func newUnstableGrouping(t *testing.T, config string) (*grouping, *unstable.Tracker) {
 	t.Helper()
 	g := newGrouping(t, config)
@@ -492,5 +512,47 @@ func TestUnstableOldInstance(t *testing.T) {
 	status, body := r.request("GET", fmt.Sprintf("/api/cluster/v1/changes?known=%s&silences=%d&notifications=%d&recurring=%d&audit=%d&digests=%d&wait=300ms", known.ID, p.Silences, p.Notifications, p.Recurring, p.Audit, p.Digests))
 	if status != 200 || time.Since(started) < 250*time.Millisecond || strings.Contains(body, `"alertname":"X"`) {
 		t.Errorf("status %d after %s: %s", status, time.Since(started), body)
+	}
+}
+
+func BenchmarkUnstableList(b *testing.B) {
+	for _, tied := range []bool{false, true} {
+		b.Run(fmt.Sprintf("tied=%t", tied), func(b *testing.B) {
+			tracker := unstable.New(threeStarts)
+			now := time.Now()
+			saved := make([]unstable.Saved, 1000)
+			for i := range saved {
+				since := now.Add(-time.Duration(i) * time.Second)
+				if tied {
+					since = now
+				}
+				saved[i] = unstable.Saved{Labels: model.LabelSet{"alertname": "Down", "instance": model.LabelValue(fmt.Sprintf("%04d", i))}, ChangedAt: now, Since: since}
+			}
+			tracker.Restore(saved, nil)
+			for b.Loop() {
+				alerts, _ := tracker.List()
+				if len(alerts) != 1000 || alerts[0].Labels["instance"] != "0000" || alerts[999].Labels["instance"] != "0999" {
+					b.Fatal("unexpected order")
+				}
+			}
+		})
+	}
+}
+
+func TestUnstableListTies(t *testing.T) {
+	tracker := unstable.New(threeStarts)
+	now := time.Now()
+	var saved []unstable.Saved
+	for i, name := range []string{"z", "x", "b", "a", "c"} {
+		saved = append(saved, unstable.Saved{Labels: model.LabelSet{"instance": model.LabelValue(name)}, ChangedAt: now, Since: now.Add(-time.Duration(i/2) * time.Minute)})
+	}
+	tracker.Restore(saved, nil)
+	list, _ := tracker.List()
+	var got string
+	for _, a := range list {
+		got += string(a.Labels["instance"])
+	}
+	if got != "xzabc" {
+		t.Errorf("order = %q", got)
 	}
 }
