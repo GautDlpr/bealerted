@@ -246,7 +246,12 @@ func (s *sender) send(ctx context.Context) (bool, error) {
 		s.loop.Counters.Sent.Add(uint64(len(s.batch)))
 	}
 	s.mu.Lock()
+	// The queue may still point into the same backing array as the completed batch.
+	clear(s.batch)
 	s.batch = nil
+	if len(s.queue) == 0 {
+		s.queue = nil
+	}
 	s.mu.Unlock()
 	return true, nil
 }

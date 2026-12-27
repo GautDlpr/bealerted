@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -217,6 +218,57 @@ func TestRemoteWriteRequest(t *testing.T) {
 	if storage.path != "/prefix/api/v1/write" || h.Get("Content-Encoding") != "snappy" || h.Get("Content-Type") != "application/x-protobuf" ||
 		h.Get("X-Prometheus-Remote-Write-Version") != "0.1.0" {
 		t.Errorf("path = %s, headers = %v", storage.path, h)
+	}
+}
+
+func BenchmarkRemoteWriteDrain(b *testing.B) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	w := newWriter(b, slog.New(slog.DiscardHandler), server.URL)
+	many := make([]remotewrite.Series, 50000)
+	one := series("up", 1)
+	one.Labels["instance"] = strings.Repeat("x", 500)
+	for i := range many {
+		many[i] = one
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	for b.Loop() {
+		w.Write(many...)
+		w.Flush()
+		if got := w.Status()[0]; got.Pending != 0 || got.Dropped != 0 {
+			b.Fatalf("queue = %+v", got)
+		}
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	b.ReportMetric(float64(after.HeapAlloc)-float64(before.HeapAlloc), "retained-B")
+	runtime.KeepAlive(w)
+	runtime.KeepAlive(many)
+}
+
+func TestRemoteWriteDrainAfterRetry(t *testing.T) {
+	storage := newStorage(t, 503)
+	log := slog.New(slog.DiscardHandler)
+	first := newWriter(t, log, storage.URL)
+	first.Write(series("a", 1))
+	first.Flush()
+	if got := first.Status()[0].Pending; got != 1 {
+		t.Fatalf("pending after 503 = %d", got)
+	}
+	first.Write(series("b", 2))
+	next := newWriter(t, log, storage.URL)
+	next.Adopt(first)
+	next.Flush()
+	next.Write(series("c", 3))
+	next.Flush()
+	a, b, c := "a{host=external,region=eu} 1@0", "b{host=external,region=eu} 2@0", "c{host=external,region=eu} 3@0"
+	if got := storage.all(); !reflect.DeepEqual(got, [][]string{{a}, {a, b}, {c}}) {
+		t.Fatalf("requests = %v", got)
 	}
 }
 
