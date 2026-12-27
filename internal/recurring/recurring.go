@@ -179,6 +179,9 @@ func (s *Store) All() []*Silence {
 func (s *Store) Since(changes uint64) ([]*Silence, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if changes == s.changes {
+		return []*Silence{}, changes
+	}
 	list := []*Silence{}
 	for _, one := range s.list {
 		if s.versions[one.ID].change > changes {

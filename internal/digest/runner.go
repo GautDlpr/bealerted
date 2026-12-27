@@ -443,6 +443,9 @@ func (r *Runner) Status() []Status {
 func (r *Runner) Since(changes uint64) ([]Run, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if changes == r.changes {
+		return nil, changes
+	}
 	var list []Run
 	for _, name := range slices.Sorted(maps.Keys(r.runs)) {
 		if r.versions[name] > changes {
