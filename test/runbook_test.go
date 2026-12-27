@@ -16,6 +16,7 @@ func TestRunbookAddress(t *testing.T) {
 		{"https://wiki/a?b=c&d=e#f", "", "https://wiki/a?b=c&d=e#f"},
 		{" HTTP://wiki/a\n", "", "HTTP://wiki/a"},
 		{"", "https://wiki/b", "https://wiki/b"},
+		{"  ", "https://wiki/b", "https://wiki/b"},
 		{"see the wiki", "https://wiki/b", "https://wiki/b"},
 		{"https://wiki/a", "https://wiki/b", "https://wiki/a"},
 		{"javascript:alert(1)", "", ""},
