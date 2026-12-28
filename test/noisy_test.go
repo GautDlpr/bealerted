@@ -395,3 +395,25 @@ func TestNoisyRanking(t *testing.T) {
 	check(got.Short, "Rule23")
 	check(got.Old, "Rule22")
 }
+
+// Exercise all three rankings below, at and above the display limit.
+func BenchmarkNoisyReportSizes(b *testing.B) {
+	for _, n := range []int{8, 20, 2000} {
+		b.Run(fmt.Sprintf("names=%d", n), func(b *testing.B) {
+			var r noisyReader
+			for i := range n {
+				name := fmt.Sprintf("alertname=Rule%04d", i)
+				for j := range 5 + i%8 {
+					r.add(name, time.Duration(j+1)*time.Hour, time.Minute)
+				}
+				r.add(name, time.Duration(8+i%17)*24*time.Hour, 0)
+			}
+			for b.Loop() {
+				got := r.report(nil)
+				if want := min(n, 20); len(got.Frequent) != want || len(got.Short) != want || len(got.Old) != want {
+					b.Fatal("unexpected report size")
+				}
+			}
+		})
+	}
+}
