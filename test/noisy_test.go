@@ -377,3 +377,58 @@ func BenchmarkNoisyReport(b *testing.B) {
 		}
 	}
 }
+
+// More than 20 names qualify for each list. The last places are tied
+// and each list has a different winner.
+func TestNoisyRanking(t *testing.T) {
+	var r noisyReader
+	for i := 24; i >= 0; i-- {
+		name := fmt.Sprintf("alertname=Rule%02d", i)
+		for j := range 5 {
+			r.add(name, time.Duration(j+1)*time.Hour, time.Minute)
+		}
+		r.add(name, 8*24*time.Hour, 0)
+	}
+	r.add("alertname=Rule24", 6*time.Hour, time.Hour)
+	r.add("alertname=Rule24", 7*time.Hour, time.Hour)
+	r.add("alertname=Rule23", 6*time.Hour, time.Minute)
+	r.add("alertname=Rule22,host=other", 40*24*time.Hour, 0)
+	got := r.report(nil)
+	if got.Total != 25*6+3 {
+		t.Errorf("total = %d", got.Total)
+	}
+	check := func(list []noise.Alert, first ...string) {
+		t.Helper()
+		for i := 0; len(first) < 20; i++ {
+			first = append(first, fmt.Sprintf("Rule%02d", i))
+		}
+		if names, want := noisyNames(list), strings.Join(first, " "); names != want {
+			t.Errorf("got %s, want %s", names, want)
+		}
+	}
+	check(got.Frequent, "Rule24", "Rule23")
+	check(got.Short, "Rule23")
+	check(got.Old, "Rule22")
+}
+
+// Exercise all three rankings below, at and above the display limit.
+func BenchmarkNoisyReportSizes(b *testing.B) {
+	for _, n := range []int{8, 20, 2000} {
+		b.Run(fmt.Sprintf("names=%d", n), func(b *testing.B) {
+			var r noisyReader
+			for i := range n {
+				name := fmt.Sprintf("alertname=Rule%04d", i)
+				for j := range 5 + i%8 {
+					r.add(name, time.Duration(j+1)*time.Hour, time.Minute)
+				}
+				r.add(name, time.Duration(8+i%17)*24*time.Hour, 0)
+			}
+			for b.Loop() {
+				got := r.report(nil)
+				if want := min(n, 20); len(got.Frequent) != want || len(got.Short) != want || len(got.Old) != want {
+					b.Fatal("unexpected report size")
+				}
+			}
+		})
+	}
+}
