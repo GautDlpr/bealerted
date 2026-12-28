@@ -28,6 +28,37 @@ func (b *board) public(query string) incident.Public {
 	return p
 }
 
+// Keep follow-up tasks in a separate database. The database integration
+// suite reuses the public fixture before checking an empty task list.
+func TestIncidentPublicFollowUp(t *testing.T) {
+	server := newFakeServer(t, "[]")
+	b := startProgram(t, incident.Run, `servers: [{name: main, url: "`+server.URL+`/prefix"}]
+database: {path: "`+filepath.Join(t.TempDir(), "follow.db")+`"}
+`)
+	one := b.must("POST", "incidents", incident.Change{Title: "secret-title", Text: "Investigating", Public: true, PublicTitle: "Slow shop"})
+	b.must("POST", "incidents/"+strconv.FormatInt(one.ID, 10)+"/messages", incident.Change{Status: "resolved"})
+	// The team can read the follow-up on a published incident. Its details
+	// must stay out of both the public API and the customer exports below.
+	if status, _, answer := b.review("PUT", one.ID, incident.Change{Summary: "secret-summary", Cause: "secret-root", Next: "secret-next"}); status != 200 {
+		t.Fatalf("review: status %d: %s", status, answer)
+	}
+	tasks := "incidents/" + strconv.FormatInt(one.ID, 10) + "/tasks"
+	if status, _, answer := b.task("POST", tasks, incident.Change{Title: "secret-task", Person: "secret-owner", Due: "2199-01-31"}); status != 200 {
+		t.Fatalf("task: status %d: %s", status, answer)
+	}
+	if status, review, _ := b.review("GET", one.ID, incident.Change{}); status != 200 || review.Cause != "secret-root" || len(review.Incident.Tasks) != 1 || review.Incident.Tasks[0].Person != "secret-owner" {
+		t.Fatalf("missing team follow-up: status %d, review %+v", status, review)
+	}
+	page := startProgram(t, status.Run, statusWith(server, b.url, ""))
+	waitFor(t, "the public incidents", func() bool { return !page.products().IncidentsUnknown })
+	for path, source := range map[string]*board{incidentAPI + "public": b, statusAPI + "status": page, feedPath: page} {
+		response, body := source.ask("GET", path)
+		if response.StatusCode != 200 || !strings.Contains(body, "Slow shop") || strings.Contains(body, "secret-") {
+			t.Errorf("%s: status %d: %s", path, response.StatusCode, body)
+		}
+	}
+}
+
 // publicLog writes an incident on a line, such as "Slow (monitoring): investigating a, monitoring b".
 func publicLog(p incident.Public, title string) string {
 	for _, i := range p.Incidents {
@@ -80,18 +111,6 @@ database: `+database+"\n")
 	b.must("POST", path(one.ID), incident.Change{Status: "monitoring", Author: a})
 	expect("Slow online shop", "Slow online shop (resolved, over): investigating We look at it, identified Found, resolved Done")
 	b.must("POST", path(one.ID), incident.Change{Status: "resolved", Author: a})
-	// The team can read the follow-up on a published incident. Its details
-	// must stay out of both the public API and the customer exports below.
-	if status, _, answer := b.review("PUT", one.ID, incident.Change{Summary: "secret-summary", Cause: "secret-root", Next: "secret-next"}); status != 200 {
-		t.Fatalf("review: status %d: %s", status, answer)
-	}
-	tasks := "incidents/" + strconv.FormatInt(one.ID, 10) + "/tasks"
-	if status, _, answer := b.task("POST", tasks, incident.Change{Title: "secret-task", Person: "secret-owner", Due: "2199-01-31"}); status != 200 {
-		t.Fatalf("task: status %d: %s", status, answer)
-	}
-	if status, review, _ := b.review("GET", one.ID, incident.Change{}); status != 200 || review.Cause != "secret-root" || len(review.Incident.Tasks) != 1 || review.Incident.Tasks[0].Person != "secret-owner" {
-		t.Fatalf("missing team follow-up: status %d, review %+v", status, review)
-	}
 	if got := publicLog(b.public("?since="+url.QueryEscape(in(time.Hour))), "Slow online shop"); got != "" {
 		t.Errorf("resolved before: %s", got)
 	}
