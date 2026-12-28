@@ -107,18 +107,26 @@ func (r *Reader) Add(a history.Alert) {
 	one.past = append(one.past, occurrence{a.StartsAt, a.EndsAt, len(a.Receivers) > 0})
 }
 
+// Keep the winning labels by reference until we know whether there is
+// more than one series to compare.
+type summary struct {
+	Alert
+	worstLabels model.LabelSet
+	worstCount  int
+}
+
 // Report tells what the alerts that started from a time say. The rules give their settings by
 // the name of their alerts.
 func (r *Reader) Report(from, now time.Time, rules map[string][]Rule) Report {
 	report := Report{From: from, Frequent: []Alert{}, Short: []Alert{}, Old: []Alert{}}
-	names := map[string]*Alert{}
+	names := map[string]*summary{}
 	// The order decides which one is the worst if several are equal.
 	for _, id := range slices.Sorted(maps.Keys(r.series)) {
 		one := r.series[id]
 		name := string(one.labels[model.AlertNameLabel])
 		a := names[name]
 		if a == nil {
-			a = &Alert{Name: name}
+			a = &summary{Alert: Alert{Name: name}}
 			names[name] = a
 		}
 		a.add(one, from, now)
@@ -126,15 +134,16 @@ func (r *Reader) Report(from, now time.Time, rules map[string][]Rule) Report {
 	frequent := make([]*Alert, 0, most)
 	short := make([]*Alert, 0, most)
 	old := make([]*Alert, 0, most)
-	for name, a := range names {
+	for name, group := range names {
+		a := &group.Alert
 		report.Total += a.Count
 		slices.Sort(a.lengths)
 		if n := len(a.lengths); n > 0 {
 			a.Median = a.lengths[(n-1)/2].Seconds()
 		}
 		a.Rule = len(rules[name]) > 0
-		if a.Series < 2 {
-			a.Worst = nil
+		if a.Series > 1 {
+			a.Worst = &Series{texts(group.worstLabels), group.worstCount}
 		}
 		if a.isFrequent() {
 			frequent = rank(frequent, a, func(a, b *Alert) int { return cmp.Compare(b.Count, a.Count) })
@@ -177,7 +186,7 @@ func rank(list []*Alert, candidate *Alert, order func(a, b *Alert) int) []*Alert
 	return slices.Insert(list, i, candidate)
 }
 
-func (a *Alert) add(one *series, from, now time.Time) {
+func (a *summary) add(one *series, from, now time.Time) {
 	slices.SortFunc(one.past, func(a, b occurrence) int { return a.start.Compare(b.start) })
 	count := 0
 	for i, o := range one.past {
@@ -210,8 +219,8 @@ func (a *Alert) add(one *series, from, now time.Time) {
 	}
 	a.Count += count
 	a.Series++
-	if a.Worst == nil || count > a.Worst.Count {
-		a.Worst = &Series{texts(one.labels), count}
+	if count > a.worstCount {
+		a.worstLabels, a.worstCount = one.labels, count
 	}
 }
 

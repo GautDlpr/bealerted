@@ -31,7 +31,9 @@ files you already have.
 | [Limit of messages](https://bealerted.github.io/docs/alertmanager.html#limit) for a receiver: past it, one summary replaces the messages | Available |
 | [Unstable alerts](https://bealerted.github.io/docs/alertmanager.html#unstable): one message when an alert keeps starting and ending, then one when it is stable again | Available |
 | [Noisy alerts](https://bealerted.github.io/docs/web-interface.html#noisy): those that fire the most, end at once or remain for weeks, and what to change in their rules | Available |
+| [Related alerts](https://bealerted.github.io/docs/web-interface.html#related): what the alerts that fire together have in common, such as 12 alerts because of `db-1`, and why | Available |
 | [Graph of an alert](https://bealerted.github.io/docs/web-interface.html#graph): the values that its rule saw when it fired, and its threshold | Available |
+| [Service level objectives](https://bealerted.github.io/docs/rules.html#objectives): give the objective and its queries, in the format of Sloth, and bealerted has the rules and shows the error budget that is left | From version 0.19.0 |
 | [Try a rule](https://bealerted.github.io/docs/web-interface.html#try): its graph, and when it would have fired in the last 7 days, before you deploy it | Available |
 | [Audit log](https://bealerted.github.io/docs/web-interface.html#audit): who created a silence, changed an incident, corrected the status page, approved an action or reloaded the configuration, and when | Available |
 | [AI assistants](#ai-assistants): they read the alerts, the silences, the rules, the incidents and the versions with the Model Context Protocol, and change only what you allow | Available |
@@ -66,7 +68,7 @@ claude mcp add --transport http bealerted https://alerts.example.com/mcp \
 It has the rights of the account that it uses: give it its own, with the role `viewer` if it only reads.
 Without accounts nor passwords, no header is needed.
 
-- It reads the alerts and what mutes them, their history and the noisy ones, the silences, the rules, the audit
+- It reads the alerts and what mutes them, their history, the related and the noisy ones, the silences, the rules, the audit
   log and the state of bealerted, and it can ask who would be notified of an alert.
 - It changes nothing by default. The configuration names each change that it can do:
 
@@ -88,9 +90,9 @@ The other programs answer at `/mcp` too, each one with its own accounts:
 
 | Program | What an assistant reads | Changes that `mcp.allow` can name |
 | ------- | ----------------------- | --------------------------------- |
-| `ba-dashboard` | The alerts, the views and the silences of all the servers, the state of the servers, the audit log | `create_silence`, `end_silence` |
+| `ba-dashboard` | The alerts, their history, the views and the silences of all the servers, the state of the servers, the audit log | `create_silence`, `end_silence` |
 | `ba-incident` | The alerts, the incidents, those that look alike, the reviews, what to do next, the maintenances, the audit log | `create_incident`, `add_message` (for the team only) |
-| `ba-inventory` | The versions, the updates, the vulnerabilities, the certificates, the end of the maintenance and the release notes | None |
+| `ba-inventory` | The versions, the updates, the vulnerabilities, the certificates, the end of the maintenance, the release notes and the report | None |
 | `ba-status` | The products as the team and the customers see them, the audit log. Only with accounts or passwords | None |
 | `ba-action` | The actions, their conditions and their runs, the audit log | None: a person approves a run |
 
@@ -189,6 +191,11 @@ keeps the audit log: see the [example for Docker Compose](deploy/docker/ba-dashb
 - An Alertmanager works too, and a bealerted that only evaluates rules.
 - If a server no longer answers, the page says it and keeps its last alerts: an outage never looks
   like a quiet day.
+- From version 0.19.0, the page can be an application on a phone, without an application store: open it with HTTPS, then
+  choose *Add to Home screen* in the menu of the browser. On a small screen, the filters are behind a button and the
+  pages at the bottom. Without a network, the alerts of the page turn grey, with the time when they were read. If the
+  page is opened then, it says that the alerts are unknown: none is kept on the phone. The application does not
+  wake anyone up, this is for the receivers of bealerted.
 - A silence is created, changed or ended on one or several servers at once. The page tells which one
   refused, and only asks this one again. If the page has accounts or passwords, the author is the person who is
   logged in.
@@ -256,6 +263,10 @@ keeps the audit log: see the [example for Docker Compose](deploy/docker/ba-dashb
 - The filters are in the address of the page, so that each team has its own link.
 - `views` gives a name to the filters that a team always uses. They are links above the alerts, with the number of alerts that
   fire, and other filters can be added inside a view. A view is not a protection: everyone still has all the alerts.
+- From version 0.19.0, the page History shows what started and ended on all the servers during the last 24 hours, 3 days
+  or 7 days, the last event first, with the same filters and views. It reads the history of each bealerted (0.15.0 or
+  newer), so there is nothing to configure. An Alertmanager has none. The page tells which servers have no history, do not
+  answer, or only have a part of the period.
 - From version 0.17.0, a page left open can give a signal when a serious alert comes: a sound, a notification of the browser,
   or both. Each person chooses it in the settings of the page, with the level, and it is off by default. Several
   alerts at the same time give one signal, and so does a server that does not answer for a minute. The browser
@@ -289,6 +300,23 @@ screens: # without screens, widgets and images, a single screen has all the aler
     theme: light # or dark, the default, or system
     show: [incidents, maintenances] # and products: all of them by default, from version 0.17.0
     internal_details: true # the titles of the team, and not those of the customers
+    values: [orders] # all of them by default, 8 at most, and [] for none
+datasources: # optional, for the values: victoriametrics or prometheus, with the settings of a server
+  - { name: metrics, type: victoriametrics, url: "http://localhost:8428" }
+values: # numbers above the alerts, from version 0.19.0
+  - name: orders
+    title: Orders
+    query: sum(rate(orders_total[5m])) * 60 # must give a single series
+    unit: per minute
+    decimals: 0 # by default, a short number such as 1.235M
+    thresholds: { critical: "< 10", high: "< 40" } # or medium, low, with <, <=, > or >=
+    graph: 3h # a small graph of this duration, from 10m to 31d
+rotations: # several screens in turn on one television, from version 0.19.0
+  - name: wall # http://localhost:8882/ba-display/wall
+    alert_level: critical # goes at once to the screen with such an alert; the default, or none
+    screens:
+      - { name: office, for: 1m } # 30s by default
+      - { name: web }
 widgets: # small pages for an iframe, with the settings of a screen, except turn_pages
   - name: shop # http://localhost:8882/ba-display/widgets/shop
     title: Shop
@@ -329,6 +357,12 @@ To use a widget and an image in another page:
 
 - The cards are as large as they can be while all of them fit. If there are too many, the most
   serious ones stay and a number tells how many others there are, unless `turn_pages` is set.
+- A rotation shows its screens in turn, each one with its own settings. An alert of `alert_level`, or more
+  serious, brings its screen at once, and the television stays there until the alert ends. If several screens
+  have one, only they turn, and a new alert brings its screen first. Muted alerts do not count.
+- A value has its unit, and the level that it reaches in words, such as *critical: < 10*. The number leaves as
+  soon as its data source does not answer, and the screen tells since when: an old number never looks like a
+  current one. The errors are only in the log. A threshold sends no alert: this is for the rules of bealerted.
 - The screen says when a server, or ba-display itself, no longer answers. It never shows an address.
 - With `incidents` and `status`, from version 0.17.0, a screen also has the open incidents, the maintenances
   in progress or that start in the next 24 hours, and the state of the products. The cards have the number
@@ -336,6 +370,38 @@ To use a widget and an image in another page:
 - People who pass by only see what was written for the customers: an incident or a maintenance without a
   public title only has its number. `internal_details` shows the titles, the levels and the status of the team.
 - If ba-incident or ba-status no longer answers, the screen keeps what it told and says that it may be old.
+- From version 0.19.0, `brand` gives your logo and your colors to the screens, as in [ba-status](#ba-status), but without
+  `icon` nor `accent`:
+
+  ```yaml
+  brand:
+    logo: logo.svg # the path starts at the directory of this file
+    logo_dark: logo-dark.svg # for the dark theme, the one of a screen by default
+    light: { background: "#eef2fa", text: "#10203c" }
+    dark: { background: "#0b1220", header: "#0b3d91" }
+  screens:
+    - { name: hall, title: Welcome }
+    - { name: operations, brand: {} } # the usual look, or another logo and other colors
+  ```
+
+  The logo is before the title and takes no room from the alerts: it becomes smaller if the line is full. The colors of
+  the levels cannot change, and `ba-display check` warns if yours hide one of them. The widgets and the images do not change.
+- From version 0.19.0, `map` shows the alerts at their place on a picture of yours, such as the plan of a server room or a map of
+  your sites. The cards are beside it, or under it on a high screen:
+
+  ```yaml
+  screens:
+    - name: room
+      map:
+        image: plan.svg # SVG, PNG, JPEG or WebP, 5 MiB at most; the path starts at the directory of this file
+        image_dark: plan-dark.svg # optional: for the dark theme, the one of a screen by default
+        places: # x and y are percentages of the picture, from the left and from the top
+          - { name: Rack A, x: 25, y: 40, matchers: ['rack="a"'] }
+          - { name: Cooling, x: 80.5, y: 12, matchers: ['job="cooling"'] }
+  ```
+
+  Add `?grid` to the address of the screen to read the position of the pointer. An alert without a place is counted above the
+  cards, in `Not on the map`. The level is always written, and nothing comes from the internet.
 - A screen stays open for months: after an upgrade, it loads its new files by itself.
 - An image is `unknown`, never `ok`, when no alert fires but a server does not answer.
 - Only what the configuration declares can be reached. If `web` has passwords, the widgets and the
@@ -368,6 +434,17 @@ public_receivers: # optional: where the public messages can be sent
     server: paris # only needed if there are several servers
 public_statuses: # optional: the names of the statuses in the public messages
   investigating: Investigating # an empty name is not sent
+issue_trackers: # optional: where an issue can be created from an incident, from version 0.19.0
+  - type: github # or gitlab, or jira
+    project: example/backend # or group/project for gitlab, or the key of the project for jira, such as OPS
+    name: Backend # optional, for the page
+    labels: [incident]
+    bearer_token_file: github.txt # a token that can only write the issues of this project
+  - type: jira
+    url: https://example.atlassian.net # required for jira; the others have their public address by default
+    project: OPS
+    issue_type: Task # by default
+    basic_auth: { username: bot@example.com, password_file: jira.txt } # an API token of Jira Cloud
 audit_retention: 365d # by default: how long the audit log is kept; 0 records nothing
 tasks: # optional: the reminder of what is late, sent to the servers
   level: low # by default, or none for no reminder
@@ -425,6 +502,16 @@ ba-incident run --config ba-incident.yml # then open http://localhost:8883
   `BaIncidentTaskLate` to its servers, with the label `person`, until the thing is done or has another date: your
   routes notify it. The metrics are `ba_incident_open_tasks` and `ba_incident_late_tasks`. They are
   only for the team.
+- With `issue_trackers`, *Create an issue* sends an incident to GitHub, GitLab or Jira. The page proposes a title and
+  a text, and tells who can read the project: you change them before anything is sent. If GitHub or GitLab says that
+  the project is public, it only proposes the public title and the times. The log keeps the link of the issue.
+- If the answer of the tracker is lost, the page says *Maybe not created*, and nothing is sent again without you. A
+  refused text is kept, for another try. For GitHub Enterprise, `url` ends with `/api/v3`; for Gitea and Forgejo,
+  use the type `github`, a `url` that ends with `/api/v1`, and no labels.
+- From version 0.19.0, the page *Statistics* has, for the period that you choose, the number of incidents, how long
+  they lasted, how long it took to know their cause, and the alerts that are in the most of them. It compares with
+  the same time just before. The durations are medians, so one very long incident does not hide the others. It has
+  no ranking of people. The same figures are at `/api/ba-incident/v1/statistics?from=2027-01-01&to=2027-01-31&zone=Europe/Paris`.
 - The audit log, a button at the top of the page, tells who changed an incident, a message, a review, a thing to
   do or a maintenance, and when. It has what the incident no longer shows: the previous text of a message or of a review, and
   the alerts that were removed. It is in the database, and in its backups.
@@ -511,10 +598,19 @@ products:
       - product: database
         if_unavailable: unavailable # or degraded: what a problem of the database does to the shop
         if_degraded: degraded # or unavailable, or operational if it changes nothing
+    measures: # optional: numbers for the customers, from version 0.19.0, 4 at most for a product
+      - title: Response time
+        query: 1000 * sum(rate(http_seconds_sum[5m])) / sum(rate(http_seconds_count[5m])) # must give a single series
+        unit: ms
+        decimals: 0 # by default, a short number such as 1.235M
+        graph: 24h # by default, from 10m to 31d; 0 for the number only
+        interval: 1m # by default: how often the query is sent
   - name: database
     internal: true # the customers do not see it, only its effect on the shop
     unavailable:
       - matchers: [alertname="DatabaseDown"]
+datasources: # optional, for the measures: victoriametrics or prometheus, with the settings of a server
+  - { name: metrics, type: victoriametrics, url: "http://localhost:8428" }
 page: # optional
   title: Example status
   public: true # by default: no password for the page, even if web has some
@@ -534,10 +630,13 @@ page: # optional
     some_unknown: L'état de certains services est inconnu
     since: depuis le {time}
     outdated: Cette page n'est plus à jour depuis le {time}.
-    # only with history_days:
+    # only with history_days, and no_data also with measures:
     availability: "Disponibilité : {percent}"
     problem_days: Jours avec un problème
     no_data: Aucune donnée
+    # only with measures:
+    lowest: Minimum
+    highest: Maximum
     # only with ba-incident:
     incidents: Incidents
     maintenances: Maintenances prévues
@@ -562,6 +661,7 @@ page: # optional
     close: Fermer
     works_again: "{product} remarche"
     message: Vous avez demandé ce message sur notre page d'état. Votre adresse est maintenant effacée.
+# pages: # optional: other pages, such as one for each customer, from version 0.19.0; see below
 incidents: # optional: the public messages of a ba-incident, 0.11.0 or later
   url: http://localhost:8883
   basic_auth: { username: ba-status, password_file: password.txt } # a viewer of ba-incident
@@ -610,6 +710,12 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
   `/api/ba-status/v1/history` gives the same as JSON.
 - The last days start with the version 0.16.0. They need `storage_path`: without a directory where it can
   write, ba-status starts, warns, and forgets them at each restart.
+- From version 0.19.0, `measures` shows numbers under a product, each with a small graph. The customers read the title, the number and
+  the unit, never the query, the labels, the data source or an error. As soon as the data source does not answer, the number leaves
+  and the page says *No data*: an old number never looks like a current one. The log tells why, and
+  `ba_status_measure_up` is 0. Where nothing is known, the line has a hole. Data that comes late fills it after 10 minutes.
+- A measure never changes the state of the product: this is for the alerts. Everyone who opens the page reads it, and all the
+  pages that show the product have it. `/api/ba-status/v1/status` has the numbers too, with the digits of the page only.
 - With `depends_on`, a product also follows the state of others, as it is shown: after the delay of the
   other product, and with the corrections of your team. The worst state wins. The customers never know
   which product is the cause, the page of the team and the log do. A loop is refused.
@@ -626,6 +732,49 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
 - On the internet, the customers only need `/ba-status/`, `/api/ba-status/v1/status` and
   `/api/ba-status/v1/history`. Your proxy can
   keep `/ba-status/team` and the rest of `/api/ba-status/` for your own network.
+- From version 0.19.0, one ba-status can have several pages, each with its products, its texts and its address:
+
+  ```yaml
+  page: # what the pages have in common, and the page /ba-status/
+    title: Example status
+    products: [blog] # required with pages; [] for no page there
+    language: en
+  pages:
+    - name: acme # its address is /ba-status/acme/
+      title: Status for Acme
+      products: [shop, blog]
+      url: https://status.acme.example/ # required with subscriptions
+      incidents: true # false by default: ba-incident does not know which customer a message is for
+      texts: { all_operational: All is well at Acme }
+    - { name: globex, title: Status for Globex, products: [shop], language: fr, public: false }
+  ```
+
+  A page never tells that the others exist, and neither do its answers: a name that does not exist answers like a
+  page that has a password, if there is one. `/api/ba-status/v1/pages/acme/status` and `history` give the same as JSON.
+- Someone who knows the name of a page can open it. Names of customers are easy to guess: use one that is not, or a
+  proxy that only gives each customer their own page. `public: false` asks for an account of the team, so it is
+  not for a customer.
+- Each page has its own subscriptions, with its title and its `url` in the messages. A correction is about a product,
+  so it changes all its pages.
+- From version 0.19.0, `brand` in `page` or in one of the `pages` has a logo and colors:
+
+  ```yaml
+  page:
+    brand:
+      logo: logo.svg # SVG, PNG, JPEG or WebP, 512 KiB at most; the path starts at the directory of this file
+      logo_dark: logo-dark.svg # optional: for the dark theme
+      icon: icon.png # optional: SVG or PNG, for the tab of the browser
+      light: # everything is optional; keep the quotes, as # starts a comment in YAML
+        background: "#eef2fa"
+        block: "#ffffff" # behind the products
+        text: "#10203c"
+        accent: "#0b3d91" # the links and the buttons
+        header: "#0b3d91" # behind the logo and the title
+      dark: { background: "#0b1220", accent: "#8ab4ff" }
+  ```
+
+  What you leave out follows the rest. `ba-status check` warns if the contrast is too low to read. The colors of
+  the states cannot change, and there is no free HTML nor CSS. One of the `pages` without `brand` has the one of `page`.
 - With `incidents`, the page also shows the incidents of ba-incident that have a public message, and its
   maintenances that have a title for the customers. Only what is written for them leaves ba-incident,
   never the title of the team, the alerts or a name. Without ba-incident, the rest of the page is the same.
@@ -710,13 +859,16 @@ services:
   - name: redis
     version: { query: redis_instance_info, label: redis_version }
     latest: { image: redis } # the tags of an image, also such as quay.io/prometheus/prometheus
+  - name: valkey
+    version: { image: valkey/valkey } # the tag of the image that runs, in Kubernetes or Docker
+    latest: { github: valkey-io/valkey }
   - name: billing
     version: { url: "http://billing:8080/version" } # an answer that is only the version
     latest: { url: "https://downloads.example.com/billing/", pattern: 'billing-([0-9.]+)\.tar' }
     support:
       dates: { 4: 2028-06-30, 4.2: 2028-12-31 } # your own dates: the first day without maintenance
       warn_before: 180d
-datasources: # only for query, with the settings of those of bealerted
+datasources: # only for query, image and find, with the settings of those of bealerted
   - { name: main, type: victoriametrics, url: "http://localhost:8428" } # or prometheus
 github: # optional
   bearer_token_file: token.txt # without a token, GitHub accepts 60 requests per hour
@@ -742,6 +894,13 @@ alerts: # optional: the levels, critical, high, medium, low, or none for no aler
   certificate: critical # high by default
   support: high # medium by default
   labels: { env: prod } # added to all the alerts
+report: # optional: a message about all the services
+  schedule: "0 9 * * 1" # a cron expression: here, every Monday at 9:00
+  timezone: Europe/Paris # the one of the machine by default
+  receiver: team # of bealerted, or of the one that server names if there are several
+  url: https://versions.example.com # optional: the address of the page, for the link of the message
+find: # optional: look for the services that run and are not above
+  ignore: [busybox, "registry.example.com/shop/*"] # optional: images that nobody wants to follow
 web:
   listen: localhost:8885
 ```
@@ -806,13 +965,35 @@ ba-inventory run --config ba-inventory.yml # then open http://localhost:8885
   for the service, about the certificate that expires first.
 - `ServiceSupportEnding`, `medium` by default, starts before the end of the maintenance and remains after it.
 - The alert ends once the service is up to date, has no known vulnerability, has its next certificates, or runs a maintained version. If ba-inventory stops, it remains for one hour. If a
-  service does not answer, it remains too, until a restart of ba-inventory, which stores nothing.
+  service does not answer, it remains too, until a restart of ba-inventory, which does not store the versions for this.
+- From version 0.19.0, `report` sends a message at the times that you choose, such as every week: which versions changed since the last one, the known
+  vulnerabilities, the services that are late, those at the end of their maintenance, the certificates to renew, and what is not known. The title has all the
+  numbers, as some channels cut a long text. The page shows the report as it would be now, and when the next one is due.
+- The report goes through a receiver of bealerted, 0.10.0 or later, without its routes and its silences; Alertmanager cannot send it. If it is certain that a channel does not have
+  it, ba-inventory tries this channel again every 5 minutes, for 24 hours. If the answer is lost, it is not sent again: people may have it. What
+  nobody received is in the next one. The page and `ba_inventory_report_problem` tell when something is wrong, even before the next report.
+- What the last report told is in `storage_path`, `ba-inventory-data` next to the configuration by default. A report that was due while ba-inventory was stopped is sent at
+  its start. With several ba-inventory, give `report` to only one of them.
+- From version 0.19.0, ba-inventory finds the services that you forgot. `ba-inventory find` writes the lines to add to the file:
+
+  ```sh
+  docker ps --format json | ba-inventory find -
+  kubectl get pods -A -o json | ba-inventory find --config ba-inventory.yml - # only those that are not in the file
+  ```
+
+  With `find` in the configuration, the page also has them, always up to date, and `ba_inventory_services_not_followed` has their number. Nothing is followed
+  before someone adds the lines.
+- ba-inventory never uses the socket of Docker, which gives full control of the machine, nor the API of Kubernetes. It reads the metrics that you already have:
+  `kube_pod_container_info` and `kube_pod_status_phase` of kube-state-metrics, or `container_last_seen` of cAdvisor. With the command, it only reads what you give to it.
+- `version: { image: … }` uses the same metrics: the version is the tag of the image. A tag such as `latest`, `8` or `8.2` does not tell which version runs: this is
+  an error, never a guess, and `find` then writes its lines as comments, to complete. For a tag with two numbers that never moves, add `pattern: '.+'`.
+- For 33 well-known projects, such as PostgreSQL, Redis, Grafana or Traefik, the lines also have the vulnerabilities and the end of the maintenance, if they are published.
 - `/metrics` has `ba_inventory_update_available`, `ba_inventory_vulnerabilities`, `ba_inventory_certificate_expiry_timestamp_seconds` and `ba_inventory_support_end_timestamp_seconds`, for your own rules, and `ba_inventory_check_up`, which
   is 0 when a version cannot be read. `/api/ba-inventory/v1/services` has all the page as JSON.
 - `accounts` works as in ba-dashboard.
 
 The service of the package reads `/etc/ba-inventory/ba-inventory.yml`, which its user must be able to
-read, like the files of the tokens. It stores nothing.
+read, like the files of the tokens. It only writes in `/var/lib/ba-inventory`, for the report.
 
 ```sh
 sudo install -m 0640 -g ba-inventory ba-inventory.yml /etc/ba-inventory/
@@ -868,6 +1049,23 @@ actions:
         times: [{ start_time: "20:00", end_time: "24:00" }, { start_time: "00:00", end_time: "06:00" }]
         location: Europe/Paris # UTC by default
     during_maintenance: false # true to run even during a maintenance of ba-incident
+  - name: restart-machine
+    when:
+      - matchers: ['alertname="KernelStuck"']
+    steps: # instead of command or request, from version 0.19.0: in this order, up to the first one that does not work
+      - title: Empty the machine # optional
+        command: [/usr/local/bin/drain, node-1]
+        timeout: 10m # the one of each command
+      - title: Restart it
+        request: { url: "https://machines.example.com/node-1/restart", bearer_token_file: token.txt }
+      - title: Check it
+        command: [/usr/local/bin/wait-for, node-1]
+        timeout: 15m
+  - name: empty-cache
+    by_hand: true # from version 0.19.0: a user can start it on the page. With it, when is optional
+    command: [/usr/local/bin/empty-cache]
+    runs: 10 # it also limits the runs by hand
+    wait: 10s
 limits: # optional: common to the actions that have their name
   - name: machines
     at_once: 1 # at the same time
@@ -882,7 +1080,7 @@ alerts: # optional: about the actions that need someone
   level: high # by default, or none for no alert
   labels: { team: infra }
 external_url: https://actions.example.com # optional: the page, for the link of these alerts
-accounts: # as for ba-dashboard: approval needs them, or basic_auth_users in web
+accounts: # as for ba-dashboard: approval and by_hand need them, or basic_auth_users in web
   users:
     - { name: alice, password_hash: "$2b$12$…", role: editor }
     - { name: dashboard, password_hash: "$2b$12$…", role: editor }
@@ -955,8 +1153,15 @@ CMD ["run", "--config", "/etc/ba-action/ba-action.yml"]
   looked at again with the last approval. To approve from `ba-dashboard` or `ba-incident` too, name their accounts in
   `on_behalf_of`: any other account that gives the name of someone else is refused, or one person could agree
   several times. A person is known by their name, in any case: use the same one in all the programs, and no shared account.
-- The audit log, a button at the top of the page, tells who approved or refused what, and when, even once
+- From version 0.19.0, `by_hand: true` adds a button to the action, for the users with the role `editor`. They can start it even if its
+  conditions are not met or not known, or before its turn. All its limits apply: `runs`, `wait`, `limits`, `hours` and the maintenances. Such a run
+  counts as the others. It needs no other approval, so it is refused with `approval: 2`. An action without `when` never runs alone. The program receives the name of the person in `startedBy`.
+- The audit log, a button at the top of the page, tells who approved, refused or started what, and when, even once
   the last runs of the action no longer show it.
+- From version 0.19.0, an action can have `steps`, 10 at most, instead of a script. They run in order, and the first one
+  that fails, or whose result is unknown, stops the others. The page shows the result and the output of each one. All of them are a single run,
+  with one approval, for `runs`, `limits` and `check`. The conditions are not looked at between two steps.
+  If ba-action is killed during a step, the result is unknown, and nothing continues alone.
 - Outside its `hours`, and during a maintenance about the same labels, an action is `On hold`. If `ba-incident` does not
   answer, or if an alert or a series does not have a label of the maintenance, it waits too, in doubt. After the
   maintenance, `for` starts again. A run that waited for an approval is taken away, and asked again later.
@@ -975,7 +1180,7 @@ CMD ["run", "--config", "/etc/ba-action/ba-action.yml"]
   write secrets there.
 - A request is sent only once. If the answer is lost, the result is `Unknown`, and it counts as a run.
 - After a reload, an action whose conditions, command, request, approval or `dry_run` changed can run again at once.
-- If ba-action stops, it first waits for the end of the runs.
+- If ba-action stops, it first waits for the end of the runs, with all their steps.
 - `/metrics` has `ba_action_needs_attention` and `ba_action_runs_total`. `/api/ba-action/v1/actions` has all the page as
   JSON.
 
@@ -1164,6 +1369,9 @@ ba-tool check-all ba-status=customers.yml config/    # tells whose file it is
   names and that are not there. A pattern of `rule_files` without any file is still an error.
 - It exits with 1 if there is an error, or if it finds nothing to check. `--output json` is for your own scripts.
 
+`ba-tool objective-rules objectives.yml`, from version 0.19.0, shows the rules that bealerted makes for
+[service level objectives](https://bealerted.github.io/docs/rules.html#objectives), in the format of Prometheus.
+
 `ba-tool lint-rules`, also from version 0.17.0, finds the alerting rules that are valid, but that wake someone up for
 nothing or without telling enough:
 
@@ -1191,6 +1399,15 @@ A comment turns some off for a rule, a group or a file, just before it or on one
 
 It exits with 1 if there is something to improve, and has the same `--output` as `check-all`. These are only advice: a
 rule without any remark can still be a bad one. In LogsQL and LogQL, only `level` and `description` are looked for.
+
+From version 0.19.0, bash, zsh and fish complete the commands of `ba-tool`, their options and the files. The package `ba-utils`
+installs it, and a new shell has it. bash also needs the package `bash-completion`. Without the package:
+
+```sh
+source <(ba-tool completion bash)   # in ~/.bashrc
+source <(ba-tool completion zsh)    # in ~/.zshrc, after compinit
+ba-tool completion fish | source    # in ~/.config/fish/config.fish
+```
 
 `ba-tool` also manages the alerts and the silences while it runs, and tells who would be
 notified of an alert, without sending it:
