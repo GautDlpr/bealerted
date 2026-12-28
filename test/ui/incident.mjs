@@ -1,7 +1,7 @@
 // Uses ba-incident in Firefox, on a real bealerted: make test-ui.
 // With SHOTS=directory, it also writes images of the pages.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -51,6 +51,22 @@ database: {path: ${port}.db}
 public_receivers: [{receiver: customers, name: Customers}, {receiver: partners, name: Partners}]
 web: {listen: "127.0.0.1:${port}"}
 ${more}`
+// The tools where the team follows its work: one project is private, and the other one is public.
+let lost = true
+const tracked = []
+const tracker = http.createServer((request, response) => {
+  let body = ''
+  request.on('data', data => { body += data }).on('end', () => {
+    const project = request.url.split('/').slice(2, 4).join('/')
+    response.setHeader('Content-Type', 'application/json')
+    if (request.method === 'GET') return response.end(JSON.stringify({ private: project !== 'example/website', html_url: 'https://github.example.com/' + project }))
+    if (project === 'example/website' && lost) return response.writeHead(502).end()
+    tracked.push({ project, ...JSON.parse(body) })
+    response.end(JSON.stringify({ number: tracked.length, html_url: `https://github.example.com/${project}/issues/${tracked.length}` }))
+  })
+})
+await new Promise(resolve => tracker.listen(0, '127.0.0.1', resolve))
+const trackers = `issue_trackers: [${['example/backend', 'example/website'].map(project => `{type: github, url: "http://127.0.0.1:${tracker.address().port}", project: ${project}, bearer_token: x}`)}]`
 const copies = path.join(directory, 'copies')
 fs.mkdirSync(copies)
 const hash = '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau' // Of the password: secret.
@@ -82,7 +98,7 @@ try {
   const startServer = () => start('server', 'bealerted', server, '--alertmanager-config', routing, '--listen', `127.0.0.1:${server}`, '--storage-path', '')
   await startServer()
   await post([...disks, ...others])
-  await start('own', 'ba-incident', own, '--config', file('own.yml', config(own, `backups: {directory: "${copies}"}`)))
+  await start('own', 'ba-incident', own, '--config', file('own.yml', config(own, `backups: {directory: "${copies}"}\n${trackers}`)))
 
   const steps = {
     async 'alerts: choose some, and create an incident'() {
@@ -309,6 +325,47 @@ try {
       await click('#1 The disks')
       await has('Resolved ')
     },
+    async 'issues: the text is read first, a lost answer, again'() {
+      await page.go(`http://127.0.0.1:${own}/#/incidents/1`)
+      await has('Create an issue')
+      const value = name => page.js(`[...document.querySelectorAll('dialog .field')].find(e => e.innerText.startsWith(${JSON.stringify(name)})).querySelector('input, textarea').value`)
+      await click('Create an issue')
+      await page.until('document.querySelector("dialog").innerText.includes("Only the members of this project")')
+      assert.equal(await value('Title'), 'The disks of the databases are full')
+      assert.match(await value('Text'), /Alerts:\*\* `DiskFull`/)
+      await shot('issue')
+      await narrow('issue')
+      // For everyone: nothing that only the team knows, unless someone typed it.
+      await fill('Project', 'example/website', 'dialog')
+      await page.until('document.querySelector("dialog").innerText.includes("Everyone can read this project")')
+      assert.equal(await value('Title'), 'Slow payments')
+      assert.match(await value('Text'), /^- Started: .*\n- Resolved: .*$/)
+      assert.equal(await page.js('document.querySelector("dialog").innerText.includes("written for another")'), false)
+      await fill('Project', 'example/backend', 'dialog')
+      await page.until('document.querySelector("dialog").innerText.includes("Only the members of this project")')
+      await fill('Title', 'Slow payments', 'dialog')
+      await fill('Text', 'The payments were slow. ' + attack, 'dialog')
+      await fill('Project', 'example/website', 'dialog')
+      await page.until('document.querySelector("dialog").innerText.includes("The text was written for another project")')
+      assert.equal(await value('Text'), 'The payments were slow. ' + attack)
+      await shot('issue-public')
+      await click('Create the issue', 'dialog')
+      await has('Maybe not created')
+      await has('HTTP status 502')
+      assert.equal(tracked.length, 0)
+      lost = false
+      await click('Try again')
+      await page.until('document.querySelector("dialog").innerText.includes("Nobody knows whether example/website")')
+      await page.until('!document.querySelector("dialog button[type=submit]").disabled')
+      assert.equal(await value('Text'), 'The payments were slow. ' + attack)
+      await click('Create the issue', 'dialog')
+      await has('example/website#1')
+      await hasNot('Maybe not created')
+      assert.deepEqual(tracked.map(one => one.body), ['The payments were slow. ' + attack])
+      assert.equal(await page.js(`document.querySelector('.task a').href`), 'https://github.example.com/example/website/issues/1')
+      assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
+      await shot('issues')
+    },
     async 'similar incidents: suggested for the alerts and in the incident'() {
       const again = alert({ alertname: 'DiskFull', level: 'critical', team: 'infra', host: 'db-9' }, 'The disk of db-9 is full at 99%', 2)
       await post([{ ...disks[0], startsAt: at(-0.005), endsAt: at(60) }, again])
@@ -461,6 +518,67 @@ try {
       await click('First page')
       await has('Many 55')
     },
+    async 'statistics: a year, and other dates'() {
+      // A year of incidents in the database, in a program of its own.
+      const port = await freePort(), database = `${port}.db`
+      const settings = file('statistics.yml', config(port))
+      await start('statistics', 'ba-incident', port, '--config', settings)
+      await page.go(`http://127.0.0.1:${port}/#/statistics`)
+      await has('No incident was opened during this period.')
+      await hasNot('before')
+      const api = `http://127.0.0.1:${port}/api/ba-incident/v1/`
+      const { alerts } = await (await fetch(api + 'alerts')).json()
+      const key = name => alerts.find(a => a.labels.alertname === name).id
+      const add = async (path, change) => (await (await fetch(api + path, { method: 'POST', body: JSON.stringify({ author: 'a', ...change }) })).json()).id
+      const total = 60
+      for (let i = 0; i < total; i++) {
+        const id = await add('incidents', { title: i === 30 ? attack : `Problem ${i}`, level: ['critical', 'high', 'low', ''][i % 4], alerts: [...i % 2 ? [key('DiskFull')] : [], ...i % 3 ? [] : [key('Strange')], ...i % 5 ? [] : [key('HighLatency')]] })
+        if (i % 3) await add(`incidents/${id}/messages`, { status: 'identified' })
+        if (i < total - 2) await add(`incidents/${id}/messages`, { status: 'resolved' })
+        else if (i === total - 2) await fetch(`${api}incidents/${id}/alerts/${(await (await fetch(`${api}incidents/${id}`)).json()).alerts?.[0]?.id}`, { method: 'DELETE', body: JSON.stringify({ author: 'a' }) })
+      }
+      const closed = new Promise(resolve => children.statistics.on('exit', resolve))
+      children.statistics.kill()
+      await closed
+      let changes = ''
+      for (let i = 0; i < total; i++) { // More and more of them.
+        const opened = Date.now() - Math.round(400 * 86400000 * (1 - Math.sqrt((i + 1) / total))) - 60000, lasted = 600000 * (1 + i * 7 % 50)
+        changes += `UPDATE incidents SET created_at = ${opened}, resolved_at = CASE WHEN resolved_at = 0 THEN 0 ELSE ${opened + lasted} END WHERE id = ${i + 1};
+          UPDATE entries SET at = ${opened + Math.round(lasted / 3)} WHERE incident_id = ${i + 1} AND status = 'identified';`
+      }
+      // Node.js can open this database only since its version 22.
+      execFileSync('python3', ['-c', 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).executescript(sys.stdin.read())', path.join(directory, database)], { input: changes })
+      await start('statistics', 'ba-incident', port, '--config', settings)
+      await page.go(`http://127.0.0.1:${port}/#/statistics?period=365`)
+      await has('Incidents by month')
+      await has('Median of')
+      await has('DiskFull')
+      await hasNot('the 365 days before') // Its first incident is more recent than their start.
+      assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
+      assert.equal(await page.js(`document.querySelector('.recurring li').innerText.startsWith('DiskFull')`), true)
+      await shot('statistics-year')
+      await narrow('statistics')
+      await fill('Period', '90')
+      await has('Incidents by week')
+      await has('in the 90 days before')
+      assert.match(await page.js('location.hash'), /period=90$/)
+      await page.js(`document.querySelector('.column[tabindex="0"]').focus()`)
+      await page.js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))`)
+      assert.match(await page.js(`document.activeElement.getAttribute('aria-label')`), /^Week from Mon.*: \d+ incidents?$/)
+      await shot('statistics')
+      await page.js(`document.documentElement.dataset.theme = 'dark'`)
+      await shot('statistics-dark')
+      await page.js(`document.documentElement.dataset.theme = 'light'`)
+      await fill('Period', 'dates')
+      await has('Incidents by week')
+      const month = await page.js(`document.querySelector('input[name=to]').value`)
+      await page.js(`(() => { const input = document.querySelector('input[name=from]'); input.value = ${JSON.stringify(month)}; input.dispatchEvent(new Event('change')) })()`)
+      await has('Incidents by day')
+      await has('in the day before')
+      assert(await page.js('location.hash.includes("from=' + month + '&to=' + month + '")'))
+      await page.js(`document.querySelector('.recurring a, .longest a')?.click()`)
+      children.statistics.kill()
+    },
     async 'accounts: a viewer changes nothing'() {
       await start('accounts', 'ba-incident', accounts, '--config', file('accounts.yml', config(accounts, `accounts: {users: [{name: alice, password_hash: "${hash}", role: editor}, {name: bob, password_hash: "${hash}"}]}\n`)))
       const logIn = async name => {
@@ -604,5 +722,6 @@ actions: [{name: main, url: "http://127.0.0.1:${acting}", basic_auth: {username:
   Object.values(children).forEach(child => child.kill())
   await page?.close()
   customers.close()
+  tracker.close()
   fs.rmSync(directory, { recursive: true, force: true })
 }

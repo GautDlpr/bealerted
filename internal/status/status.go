@@ -9,6 +9,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/audit"
 	"github.com/bealerted/bealerted/internal/cluster"
+	"github.com/bealerted/bealerted/internal/measure"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/storage"
 	"github.com/bealerted/bealerted/internal/watch"
@@ -50,7 +52,8 @@ const (
 	// historyPath has the last days.
 	historyPath = apiPath + "history"
 	// subscribePath is with the page, so that what protects one protects the other.
-	subscribePath = Path + "subscriptions"
+	subscribePath     = Path + subscriptionsName
+	subscriptionsName = "subscriptions"
 )
 
 var (
@@ -70,6 +73,8 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 type status struct {
 	program.Host
 	watcher *watch.Watcher
+	// numbers reads the measures.
+	numbers *measure.Reader
 	files   web.Files
 
 	// changing is held during a change of the corrections or of the subscriptions, which is written
@@ -113,12 +118,8 @@ type status struct {
 	// subscriptions are never nil. The others count the messages to the subscribers.
 	subscriptions         subscriptions
 	told, failed, unknown uint64
-	// page and view are the answers, for people and for programs.
-	page, view, days web.File
-	// shown is what the page has, and feeds what the readers of the customers received since the last
-	// change, by extension and address.
-	shown *View
-	feeds map[string]web.File
+	// answers are found by the name of the page.
+	answers map[string]*answers
 	// past has the last days, and percents the availability of the products that have one.
 	past     history
 	percents map[string]float64
@@ -128,6 +129,7 @@ type status struct {
 func newStatus(host program.Host) program.Service[*Config] {
 	s := &status{Host: host, files: web.NewFiles(embedded), states: map[string]string{}, subscriptions: newSubscriptions(), past: newHistory()}
 	s.watcher = watch.New(host.Log, s.render)
+	s.numbers = measure.NewReader(host.Log, "measure", s.rewrite)
 	return s
 }
 
@@ -136,6 +138,9 @@ func (s *status) Update(ctx context.Context, c *Config) error {
 	client, err := c.Incidents.client()
 	if err != nil {
 		return err
+	}
+	if i := slices.IndexFunc(c.Pages, func(p Page) bool { return !p.Public }); i >= 0 && c.Users == nil && s.Web.Users() == 0 {
+		return fmt.Errorf("page %q: %s", c.Pages[i].Name, noPassword)
 	}
 	if err := s.open(c); err != nil {
 		return err
@@ -162,6 +167,10 @@ func (s *status) Update(ctx context.Context, c *Config) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.numbers.Update(ctx, c.Datasources, c.measures(), c.Refresh); err != nil {
+		return err
+	}
+	s.rewrite() // What is already known of the measures is on the page at once.
 	s.audited().Keep(c.AuditRetention)
 	s.forget(c)
 	s.share(ctx)
@@ -223,6 +232,7 @@ func (s *status) open(c *Config) error {
 // Wait implements program.Service.
 func (s *status) Wait() {
 	s.watcher.Wait()
+	s.numbers.Wait()
 	s.loop.Wait()
 	s.sharing.Wait()
 	if s.storage != nil {
@@ -265,6 +275,8 @@ type ProductView struct {
 	State string `json:"state"`
 	// Since is when the problem started. An operational product has none.
 	Since time.Time `json:"since,omitzero"`
+	// Measures are absent without any in the configuration.
+	Measures []MeasureView `json:"measures,omitempty"`
 }
 
 // render uses what the servers tell. The watcher calls it at each read of a server, even one that
@@ -276,16 +288,23 @@ func (s *status) render(state watch.State) {
 	s.write()
 }
 
+// rewrite does it again when something else changes.
+func (s *status) rewrite() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.write()
+}
+
 // write makes the answers once for everyone. The lock must be held.
 func (s *status) write() {
 	c := s.current
 	now := time.Now()
-	view := View{Title: c.Page.Title, State: Operational, Products: []ProductView{}}
-	team := TeamView{Version: s.Version, Title: c.Page.Title, Products: []TeamProduct{}}
+	team := TeamView{Version: s.Version, Title: c.Page.Title, Products: []TeamProduct{}, Pages: []TeamPage{}}
 	states, works := map[string]string{}, map[string]time.Time{}
 	members := s.look(c, now)
 	s.remember(c, members, now)
-	availability := s.availability(c, now)
+	past := s.availability(c, now)
+	views, numbers := map[string]ProductView{}, s.numbers.Current(now)
 	for i := range c.Products {
 		p, member := &c.Products[i], members[i]
 		if before := s.states[p.Name]; before != "" && before != member.State {
@@ -297,39 +316,69 @@ func (s *status) write() {
 				works[p.Name] = now
 			}
 		}
+		view := member.ProductView // The team only corrects the state.
+		view.Measures = p.show(numbers)
+		views[p.Name] = view
+		member.Pages = []string{}
+		for _, page := range c.all() {
+			if page.shows(p.Name) {
+				member.Pages = append(member.Pages, page.Name)
+			}
+		}
 		team.Products = append(team.Products, member.TeamProduct)
-		if p.Internal {
-			continue
+	}
+	written := map[string]*answers{}
+	for _, page := range c.all() {
+		a := s.answer(c, page, views, past, now)
+		written[page.Name] = a
+		team.Pages = append(team.Pages, TeamPage{page.Name, page.Title, strings.TrimPrefix(page.path(), Path), page.Public, a.shown.State})
+	}
+	s.states, s.team, s.worksSince, s.answers = states, team, works, written
+}
+
+// answer prepares a page, only with what its customers can know. The lock must be held, but not to write
+// the answers: nothing changes what they use.
+func (s *status) answer(c *Config, p *Page, products map[string]ProductView, past *availabilities, now time.Time) *answers {
+	view := &View{Title: p.Title, State: Operational, Products: []ProductView{}}
+	availability := Availability{TimeZone: p.Zone.String(), Products: []ProductAvailability{}}
+	for _, name := range p.Shows {
+		one := products[name]
+		view.Products = append(view.Products, one)
+		if slices.Index(worst, one.State) < slices.Index(worst, view.State) {
+			view.State = one.State
 		}
-		view.Products = append(view.Products, member.ProductView)
-		if slices.Index(worst, member.State) < slices.Index(worst, view.State) {
-			view.State = member.State
+		if c.Page.HistoryDays > 0 {
+			availability.Products = append(availability.Products, past.of(name, p.Zone))
 		}
 	}
-	s.states, s.team, s.worksSince = states, team, works
-	s.addIncidents(&view, now)
-	data, err := json.Marshal(view)
-	days, daysErr := json.Marshal(availability)
-	err = errors.Join(err, daysErr)
-	var page bytes.Buffer
-	if err == nil {
-		err = pageTemplate.Execute(&page, struct {
-			*View
-			Page
-			Summary string
-			Names   map[string]string
-			Offer   *offer
-			Past    map[string]ProductAvailability
-			Legend  []bar
-			Follow  bool
-		}{&view, c.Page, c.Page.Texts.summary(view.State), c.Page.Texts.names(), s.offer(), byName(availability), legend(c.Page.Texts.names()), c.hasFeeds()})
+	s.addIncidents(view, p, now)
+	offered := s.offer()
+	return &answers{
+		page: sync.OnceValues(func() (web.File, error) {
+			var page bytes.Buffer
+			names := p.Texts.names()
+			err := pageTemplate.Execute(&page, struct {
+				*View
+				Page
+				Summary string
+				Names   map[string]string
+				Offer   *offer
+				Past    map[string]ProductAvailability
+				Legend  []bar
+				Follow  bool
+			}{view, *p, p.Texts.summary(view.State), names, offered, byName(availability), legend(names), p.hasFeeds()})
+			return web.NewFile(".html", page.Bytes()), err
+		}),
+		view: asJSON(view), days: asJSON(availability),
+		shown: view, feeds: map[string]web.File{},
 	}
-	if err != nil {
-		s.Log.Error("the page cannot be written", "error", err)
-		return
-	}
-	s.shown, s.feeds = &view, map[string]web.File{}
-	s.view, s.days, s.page = web.NewFile(".json", data), web.NewFile(".json", days), web.NewFile(".html", page.Bytes())
+}
+
+func asJSON(value any) func() (web.File, error) {
+	return sync.OnceValues(func() (web.File, error) {
+		data, err := json.Marshal(value)
+		return web.NewFile(".json", data), err
+	})
 }
 
 func byName(a Availability) map[string]ProductAvailability {
@@ -374,7 +423,7 @@ func (s *status) look(c *Config, now time.Time) []member {
 		}
 		seen[p.Name], soon[p.Name] = o, next
 		one.shown, one.calm = r.cause, next.calm()
-		one.ProductView = ProductView{p.Name, p.Title, p.Description, r.state, r.since.UTC().Truncate(time.Second)}
+		one.ProductView = ProductView{Name: p.Name, Title: p.Title, Description: p.Description, State: r.state, Since: r.since.UTC().Truncate(time.Second)}
 		members[i] = one
 	}
 	return members
@@ -414,14 +463,14 @@ func dict(values ...any) map[string]any {
 func (s *status) Public(r *http.Request) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	path := r.URL.Path
-	return s.current.Page.Public && (path == "/" || path == viewPath || path == historyPath || strings.HasPrefix(path+"/", Path) && path != teamPath)
+	return s.current.open(r.URL.Path)
 }
 
 // Private implements program.Closed: with accounts, the files of the page are open, but this one
-// has the state of the products, as the feeds, and only those who see it can subscribe.
+// has the state of the products, as the feeds, and only those who see it can subscribe. Nothing tells
+// either which pages exist.
 func (s *status) Private(r *http.Request) bool {
-	return slices.Contains([]string{Path, subscribePath, feedPath, calendarPath}, r.URL.Path) && !s.Public(r)
+	return hasContent(r.URL.Path) && !s.Public(r)
 }
 
 // Internal implements program.Internal: the token of the cluster protects this address.
@@ -436,9 +485,9 @@ func (s *status) Handle(mux *http.ServeMux) {
 	}
 	mux.Handle("GET /{$}", web.Redirect(Path))
 	mux.Handle("GET "+strings.TrimSuffix(Path, "/"), web.Redirect(Path))
-	mux.HandleFunc("GET "+Path+"{$}", s.serve(func() web.File { return s.page }))
-	mux.HandleFunc("GET "+viewPath, s.serve(func() web.File { return s.view }))
-	mux.HandleFunc("GET "+historyPath, func(w http.ResponseWriter, r *http.Request) {
+	both(mux, "GET", Path, Path, "{$}", s.serve(func(a *answers) func() (web.File, error) { return a.page }))
+	both(mux, "GET", apiPath, pagesPath, "status", s.serve(func(a *answers) func() (web.File, error) { return a.view }))
+	both(mux, "GET", apiPath, pagesPath, "history", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		off := s.current.Page.HistoryDays == 0
 		s.mu.Unlock()
@@ -446,14 +495,32 @@ func (s *status) Handle(mux *http.ServeMux) {
 			reply(w, http.StatusNotFound, "history_days is 0 in the configuration")
 			return
 		}
-		s.serve(func() web.File { return s.days })(w, r)
+		s.serve(func(a *answers) func() (web.File, error) { return a.days })(w, r)
 	})
-	mux.HandleFunc("GET "+feedPath, s.follows(".rss", writeFeed))
-	mux.HandleFunc("GET "+calendarPath, s.follows(".ics", writeCalendar))
-	mux.HandleFunc("GET "+Path+"{name}", func(w http.ResponseWriter, r *http.Request) {
-		s.files.Serve(w, r, r.PathValue("name"), "'none'")
+	both(mux, "GET", Path, Path, feedName, s.follows(".rss", writeFeed))
+	both(mux, "GET", Path, Path, calendarName, s.follows(".ics", writeCalendar))
+	// The files are the same whether a page exists or not.
+	both(mux, "GET", Path, Path, "{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		s.mu.Lock()
+		page := r.PathValue("page") == "" && isName(name) && s.current.page(name) != nil
+		var own web.File
+		branded := false
+		if p := s.current.page(r.PathValue("page")); p != nil && p.Brand != nil {
+			own, branded = p.Brand.files[name]
+		}
+		s.mu.Unlock()
+		if page {
+			web.Redirect(name+"/").ServeHTTP(w, r)
+			return
+		}
+		if branded {
+			own.Serve(w, r, "'none'")
+			return
+		}
+		s.files.Serve(w, r, name, "'none'")
 	})
-	mux.HandleFunc("POST "+subscribePath, s.subscribe)
+	both(mux, "POST", Path, Path, subscriptionsName, s.subscribe)
 	mux.HandleFunc("GET "+teamPath, func(w http.ResponseWriter, r *http.Request) { s.files.Serve(w, r, "team.html", "'none'") })
 	mux.HandleFunc("GET "+apiPath+"session", s.session)
 	mux.HandleFunc("GET "+apiPath+"team", s.showTeam)
@@ -466,11 +533,22 @@ func (s *status) Handle(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+apiPath+"corrections/{product}", s.correct)
 }
 
-func (s *status) serve(current func() web.File) http.HandlerFunc {
+// serve gives an answer of the page of the request.
+func (s *status) serve(choose func(*answers) func() (web.File, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		f := current()
+		_, a := s.find(r)
 		s.mu.Unlock()
+		if a == nil {
+			http.NotFound(w, r)
+			return
+		}
+		f, err := choose(a)()
+		if err != nil {
+			s.Log.Error("the page cannot be written", "error", err)
+			reply(w, http.StatusInternalServerError, "the page cannot be written")
+			return
+		}
 		f.Serve(w, r, "'none'")
 	}
 }

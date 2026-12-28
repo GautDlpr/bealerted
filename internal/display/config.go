@@ -11,8 +11,10 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
+	"github.com/bealerted/bealerted/internal/measure"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/watch"
 	"github.com/bealerted/bealerted/internal/webconfig"
@@ -23,12 +25,18 @@ const defaultListen = "localhost:8882"
 // Config is the configuration of ba-display. Nothing else than what it declares can be reached.
 type Config struct {
 	watch.Config
-	Screens []Screen
-	Widgets []Widget
-	Images  []Image
+	Screens   []Screen
+	Rotations []Rotation
+	Widgets   []Widget
+	Images    []Image
+	// Datasources are those of the values.
+	Datasources []datasource.Config
+	Values      []Value
 	// Incidents is a ba-incident, and Status a ba-status. They are nil without them.
 	Incidents, Status *httpclient.Config
 	Web               webconfig.Section
+	// warnings are about the colors.
+	warnings error
 }
 
 // Screen is a page that shows alerts without any action of a person.
@@ -44,9 +52,15 @@ type Screen struct {
 	Theme string
 	// Show has the parts of the other programs that are around the alerts.
 	Show []string
+	// Values are the names of those above the alerts, in this order.
+	Values []string
 	// InternalDetails shows the incidents and the maintenances as the team sees them, and not as the
 	// customers do.
 	InternalDetails bool
+	// Map is nil without a picture. The cards are then beside it.
+	Map *Map
+	// Brand is nil without a logo or colors.
+	Brand *Brand
 }
 
 // The parts that a screen can show.
@@ -89,14 +103,25 @@ func (c *Config) NoNavigation() {}
 
 // Summary implements program.Config.
 func (c *Config) Summary() string {
-	return fmt.Sprintf("servers: %d, screens: %d, widgets: %d, images: %d", len(c.Servers), len(c.Screens), len(c.Widgets), len(c.Images))
+	text := fmt.Sprintf("servers: %d, screens: %d, widgets: %d, images: %d", len(c.Servers), len(c.Screens), len(c.Widgets), len(c.Images))
+	if len(c.Rotations) > 0 {
+		text += fmt.Sprintf(", rotations: %d", len(c.Rotations))
+	}
+	if len(c.Values) > 0 {
+		text += fmt.Sprintf(", values: %d", len(c.Values))
+	}
+	return text
 }
+
+// Warnings implements program.Warned.
+func (c *Config) Warnings() error { return c.warnings }
 
 // Check implements program.Config.
 func (c *Config) Check() error {
 	_, incidents := newClient("incidents", c.Incidents)
 	_, status := newClient("status", c.Status)
-	return errors.Join(c.Config.Check(), incidents, status)
+	sources := measure.Check(c.Datasources)
+	return errors.Join(c.Config.Check(), incidents, status, sources)
 }
 
 // needs tells whether a screen shows one of these parts.
@@ -108,9 +133,9 @@ func (c *Config) needs(parts ...string) bool {
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var screens, widgets, images, incidents, status, section *yaml.Node
+		var screens, rotations, widgets, images, incidents, status, datasources, values, look, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"screens": &screens, "widgets": &widgets, "images": &images, "incidents": &incidents, "status": &status, "web": &section}
+		fields := map[string]any{"screens": &screens, "rotations": &rotations, "widgets": &widgets, "images": &images, "incidents": &incidents, "status": &status, "datasources": &datasources, "values": &values, "brand": &look, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
@@ -125,7 +150,19 @@ func Load(path string) (*Config, error) {
 		if c.Status != nil {
 			parts = append(parts, showProducts)
 		}
-		c.Screens = watch.ParseList(p, screens, "screen", func(p *document.Parser, n *yaml.Node) Screen { return parseScreen(p, n, parts) })
+		c.Config = watched.Read(p, directory, root, found, before)
+		c.Datasources = datasource.Section(p, directory, datasources)
+		c.Values = parseValues(p, values, c.Datasources, c.Refresh)
+		usual := parseBrand(p, directory, look)
+		c.Screens = watch.ParseList(p, screens, "screen", func(p *document.Parser, n *yaml.Node) Screen {
+			var own, plan *yaml.Node
+			s := parseScreen(p, n, parts, c.Values, &own, &plan)
+			s.Map = parseMap(p, directory, plan)
+			if s.Brand = usual; !document.IsNull(document.Resolve(own)) { // It replaces all of the other one.
+				s.Brand = parseBrand(p, directory, own)
+			}
+			return s
+		})
 		c.Widgets = watch.ParseList(p, widgets, "widget", parseWidget)
 		c.Images = watch.ParseList(p, images, "image", parseImage)
 		if found["screens"] != nil && len(c.Screens) == 0 {
@@ -133,9 +170,10 @@ func Load(path string) (*Config, error) {
 		}
 		if found["screens"] == nil && found["widgets"] == nil && found["images"] == nil {
 			// Not with the others: whoever declares a public image does not expect a screen with all the alerts.
-			c.Screens = []Screen{{Selection: watch.Selection{Name: "main"}, Title: "Alerts", GroupBy: []string{"alertname"}, Theme: "dark", Show: parts}}
+			c.Screens = []Screen{{Selection: watch.Selection{Name: "main"}, Title: "Alerts", GroupBy: []string{"alertname"}, Theme: "dark", Show: parts, Brand: usual, Values: parseShownValues(p, root, nil, false, c.Values)}}
 		}
-		c.Config = watched.Read(p, directory, root, found, before)
+		c.Rotations = parseRotations(p, rotations, c.Screens)
+		c.warnings = p.Warnings()
 	})
 }
 
@@ -152,14 +190,15 @@ func parseProgram(p *document.Parser, directory string, n *yaml.Node, what strin
 	return c
 }
 
-func parseScreen(p *document.Parser, n *yaml.Node, parts []string) Screen {
+func parseScreen(p *document.Parser, n *yaml.Node, parts []string, values []Value, look, plan **yaml.Node) Screen {
 	s := Screen{Title: "Alerts", Theme: "dark", Show: parts}
 	var turn document.Duration
-	var show *yaml.Node
-	found := s.parse(p, n, "screen", map[string]any{"turn_pages": &turn, "show": &show, "internal_details": &s.InternalDetails})
+	var show, shown *yaml.Node
+	found := s.parse(p, n, "screen", map[string]any{"turn_pages": &turn, "show": &show, "values": &shown, "internal_details": &s.InternalDetails, "brand": look, "map": plan})
 	if s.TurnPages = time.Duration(turn); s.TurnPages != 0 && s.TurnPages < 5*time.Second {
 		p.Errorf(found["turn_pages"], "turn_pages must be at least 5s, or 0 to not turn")
 	}
+	s.Values = parseShownValues(p, n, shown, found["values"] != nil, values)
 	if found["show"] == nil {
 		return s
 	}

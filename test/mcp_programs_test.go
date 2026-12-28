@@ -48,7 +48,7 @@ func TestMCPDashboard(t *testing.T) {
 	lyon.post(`[{"labels":{"alertname":"A","team":"db"}}]`)
 	servers := `servers: [{name: paris, url: "` + paris.url + `"}, {name: lyon, url: "` + lyon.url + `"}, {name: gone, url: "http://127.0.0.1:1"}]` + "\n" + localAccounts(t) + "views: [{name: databases, matchers: [team=db]}]\n"
 	b := startBoard(t, servers+allowSilences)
-	alice, bob := checkAccess(t, b, "list_alerts list_changes list_servers list_silences list_views", "create_silence! end_silence!")
+	alice, bob := checkAccess(t, b, "alert_history list_alerts list_changes list_servers list_silences list_views", "create_silence! end_silence!")
 	type alerts struct {
 		Total    int
 		Items    []watch.Alert
@@ -133,7 +133,7 @@ func TestMCPIncident(t *testing.T) {
 	server.post(`[{"labels":{"alertname":"DiskFull","host":"a"}},{"labels":{"alertname":"Slow"}}]`)
 	conf := `servers: [{name: main, url: "` + server.url + `"}]` + "\n" + localAccounts(t) + "database: {type: sqlite, path: " + filepath.Join(t.TempDir(), "i.db") + "}\n"
 	b := startProgram(t, incident.Run, conf+"mcp: {allow: [create_incident, add_message]}\n")
-	alice, bob := checkAccess(t, b, "get_incident get_review list_alerts list_changes list_incidents list_maintenances list_tasks similar_incidents", "add_message! create_incident!")
+	alice, bob := checkAccess(t, b, "get_incident get_review get_statistics list_alerts list_changes list_incidents list_maintenances list_tasks similar_incidents", "add_message! create_incident!")
 	var alerts struct {
 		Total int
 		Items []incident.PageAlert
@@ -219,9 +219,12 @@ func TestMCPInventory(t *testing.T) {
   - {name: db, version: {url: "`+server.URL+`/new"}, support: {dates: {1: 2020-01-31}}, latest: {url: "`+server.URL+`/new"}}
   - {name: lost, version: {url: "`+server.URL+`/gone"}, latest: {url: "`+server.URL+`/new"}}
 `)
-	_, bob := checkAccess(t, b, "get_release_notes list_services", "")
+	_, bob := checkAccess(t, b, "get_release_notes get_report list_found_services list_services", "")
 	if got := bob.call("get_release_notes", map[string]any{"service": "web"}); !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "does not read the release notes of this service") {
 		t.Errorf("notes: %s", got)
+	}
+	if got := bob.call("list_found_services", nil); !strings.HasPrefix(got, "error: ") || !strings.Contains(got, "it has no find") {
+		t.Errorf("found services: %s", got)
 	}
 	names := func(arguments map[string]any) string {
 		t.Helper()

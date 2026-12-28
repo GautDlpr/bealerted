@@ -156,7 +156,7 @@ func testIncidentBackup(t *testing.T, database string, others ...func(t *testing
 	}
 	last := latest(t, directory, 2)
 	text := unzip(t, readFile(t, last))
-	if !strings.HasPrefix(text, `{"format":"ba-incident","schema":8,"program":"1.2.3","at":"`) {
+	if !strings.HasPrefix(text, `{"format":"ba-incident","schema":9,"program":"1.2.3","at":"`) {
 		t.Errorf("header = %.100s", text)
 	}
 	lines := func(text string) string { _, text, _ = strings.Cut(text, "\n"); return text } // Without the date.
@@ -192,6 +192,14 @@ func testIncidentBackup(t *testing.T, database string, others ...func(t *testing
 // emptyDatabase removes the tables of a database that is only for the tests.
 func emptyDatabase(t *testing.T, kind, address string) {
 	t.Helper()
+	for _, table := range []string{"audit_events", "issues", "tasks", "maintenance_silences", "maintenances", "reviews", "sends", "alerts", "entries", "incidents", "ba_incident_version"} {
+		useDatabase(t, kind, address, "DROP TABLE "+table)
+	}
+}
+
+// useDatabase runs a statement without ba-incident.
+func useDatabase(t *testing.T, kind, address, statement string) {
+	t.Helper()
 	driverName, source := "mysql", "bealerted:bealerted@tcp("+address+")/bealerted"
 	if kind == "postgresql" {
 		driverName, source = "pgx", "postgres://bealerted:bealerted@"+address+"/bealerted?sslmode=disable"
@@ -201,10 +209,8 @@ func emptyDatabase(t *testing.T, kind, address string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	for _, table := range []string{"audit_events", "tasks", "maintenance_silences", "maintenances", "reviews", "sends", "alerts", "entries", "incidents", "ba_incident_version"} {
-		if _, err := db.ExecContext(t.Context(), "DROP TABLE "+table); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.ExecContext(t.Context(), statement); err != nil {
+		t.Fatal(err)
 	}
 }
 
