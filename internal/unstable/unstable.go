@@ -182,6 +182,20 @@ type Alert struct {
 	CalmAt    time.Time `json:"calmAt"`
 }
 
+// Count returns the number of unstable alerts without preparing the list.
+func (t *Tracker) Count() int {
+	now := time.Now().Round(0)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := 0
+	for _, e := range t.alerts {
+		if t.unstable(e, now) {
+			n++
+		}
+	}
+	return n
+}
+
 // List returns the unstable alerts, the most recent first, and the settings.
 func (t *Tracker) List() ([]Alert, Settings) {
 	now := time.Now().Round(0)
