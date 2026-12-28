@@ -186,6 +186,30 @@ func TestRuleTrial(t *testing.T) {
 	}
 }
 
+func TestRuleTrialReload(t *testing.T) {
+	m := newMetrics(t, nil)
+	conf := "evaluation_interval: 10m\ndatasources: [{name: vm, type: victoriametrics, url: '" + m.URL + "'}]\n"
+	r := startService(t, conf, map[string]string{"r.yml": ruleGroup("g", "alert: A, expr: up")})
+	body := trialBody("expr", "cpu", "datasource", "vm", "range", "1h")
+	check := func(want int) {
+		t.Helper()
+		before := m.count("cpu")
+		if status, answer := r.send("POST", trialPath, body); status != want {
+			t.Fatalf("trial: status %d, want %d: %s", status, want, answer)
+		}
+		if n := m.count("cpu") - before; (n > 0) != (want == http.StatusOK) {
+			t.Errorf("trial: status %d, %d queries reached the data source", want, n)
+		}
+	}
+	check(http.StatusOK)
+	r.write("bealerted.conf", conf+"features: {rule_trials: false}\n")
+	r.reload()
+	check(http.StatusNotFound)
+	r.write("bealerted.conf", conf)
+	r.reload()
+	check(http.StatusOK)
+}
+
 func TestRuleTrialErrors(t *testing.T) {
 	server := newGraphServer(t)
 	many := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
