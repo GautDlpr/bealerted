@@ -123,7 +123,9 @@ func (r *Reader) Report(from, now time.Time, rules map[string][]Rule) Report {
 		}
 		a.add(one, from, now)
 	}
-	var frequent, short, old []*Alert
+	frequent := make([]*Alert, 0, most)
+	short := make([]*Alert, 0, most)
+	old := make([]*Alert, 0, most)
 	for name, a := range names {
 		report.Total += a.Count
 		slices.Sort(a.lengths)
@@ -135,36 +137,44 @@ func (r *Reader) Report(from, now time.Time, rules map[string][]Rule) Report {
 			a.Worst = nil
 		}
 		if a.isFrequent() {
-			frequent = append(frequent, a)
+			frequent = rank(frequent, a, func(a, b *Alert) int { return cmp.Compare(b.Count, a.Count) })
 		}
 		if a.isShort() {
-			short = append(short, a)
+			short = rank(short, a, func(a, b *Alert) int { return cmp.Compare(b.Short, a.Short) })
 		}
 		if a.Firing > 0 {
-			old = append(old, a)
+			old = rank(old, a, func(a, b *Alert) int { return a.Since.Compare(b.Since) })
 		}
 	}
-	// Rank pointers before formatting suggestions for the visible rows.
-	for _, a := range first(frequent, func(a, b *Alert) int { return cmp.Compare(b.Count, a.Count) }) {
+	// Format suggestions only for the visible rows.
+	for _, a := range frequent {
 		report.Frequent = append(report.Frequent, a.with(a.frequent(rules[a.Name])))
 	}
-	for _, a := range first(short, func(a, b *Alert) int { return cmp.Compare(b.Short, a.Short) }) {
+	for _, a := range short {
 		report.Short = append(report.Short, a.with(a.short(rules[a.Name])))
 	}
-	for _, a := range first(old, func(a, b *Alert) int { return a.Since.Compare(b.Since) }) {
+	for _, a := range old {
 		report.Old = append(report.Old, a.with(a.old()))
 	}
 	return report
 }
 
-func first(list []*Alert, order func(a, b *Alert) int) []*Alert {
-	slices.SortFunc(list, func(a, b *Alert) int {
+// rank keeps only the best rows, breaking ties by name regardless of map order.
+func rank(list []*Alert, candidate *Alert, order func(a, b *Alert) int) []*Alert {
+	compare := func(a, b *Alert) int {
 		if c := order(a, b); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.Name, b.Name)
-	})
-	return list[:min(len(list), most)]
+	}
+	if len(list) == most {
+		if compare(candidate, list[most-1]) >= 0 {
+			return list
+		}
+		list = list[:most-1]
+	}
+	i, _ := slices.BinarySearchFunc(list, candidate, compare)
+	return slices.Insert(list, i, candidate)
 }
 
 func (a *Alert) add(one *series, from, now time.Time) {
