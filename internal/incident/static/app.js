@@ -1,6 +1,6 @@
 import { auditButton } from './auditlog.js'
 import { answered, approvalCards, approvalNotices } from './approval.js'
-import { annotated, api, badge, button, count, dialog, duration, facts, field, fold, fromAPI, h, icon, keepFocus, labelChips, labelFilter, link, matcherChips, matcherText, openSettings, runbook, search, select, selecting, settings, since, startTheme, time, toast, zone } from './lib.js'
+import { annotated, api, badge, button, count, dialog, duration, facts, field, fold, fromAPI, h, icon, keepFocus, labelChips, labelFilter, link, matcherChips, matcherText, openSettings, runbook, search, select, selecting, settings, since, startTheme, svg, time, tip, toast, zone } from './lib.js'
 import { startLogin } from './login.js'
 import { showNavigation } from './navigation.js'
 import { silenceForm } from './silenceform.js'
@@ -485,6 +485,107 @@ const tasksOf = i => [
   i.tasks?.length ? i.tasks.map(t => taskLine(t)) : h('p', { class: 'cause' }, 'Nothing yet.'),
 ].flat()
 
+// The statistics
+
+const periods = [['', 'Last 30 days'], ['90', 'Last 90 days'], ['365', 'Last 12 months'], ['dates', 'Other dates']]
+const today = () => new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: zone() }).format()
+const daysBefore = (date, days) => new Date(Date.parse(date + 'T00:00Z') - days * 86400000).toISOString().slice(0, 10)
+// periodOf returns the days that the address asks for.
+function periodOf() {
+  const to = today()
+  if (get('period') === 'dates') return { from: get('from') || daysBefore(to, 29), to: get('to') || to }
+  return { from: daysBefore(to, (Number(get('period')) || 30) - 1), to }
+}
+let counted // The last statistics. They are read again after a minute, or for another period.
+const statisticsView = {
+  title: 'Statistics', path: '#/statistics',
+  async load() {
+    const query = String(new URLSearchParams({ ...periodOf(), zone: zone() }))
+    if (counted?.query !== query || Date.now() - counted.at > 60000) counted = { query, at: Date.now(), answer: await api(root + 'statistics?' + query) }
+    return counted.answer
+  },
+  toolbar() {
+    const { from, to } = periodOf()
+    const inputs = Object.entries({ from, to }).map(([name, value]) => h('input', { type: 'date', required: true, name, value, min: '2000-01-01', max: '2200-12-31', onchange: () => {
+      // While someone types a year, the date is not the one that they want.
+      if (inputs.every(input => input.checkValidity()) && inputs[0].value <= inputs[1].value) set({ from: inputs[0].value, to: inputs[1].value }, true)
+    } }))
+    return [
+      select('Period', periods, periods.some(([key]) => key === get('period')) ? get('period') : '', period => {
+        set({ period, ...(period === 'dates' ? { from, to } : { from: '', to: '' }) }, true)
+        drawToolbar()
+        toolbar.querySelector('select').focus()
+      }),
+      ...get('period') === 'dates' ? [field('From', inputs[0]), field('To', inputs[1])] : [],
+    ]
+  },
+  draw() {
+    const s = data, before = s.previous
+    const than = text => before && `${text} in ${s.days === 1 ? 'the day' : `the ${s.days} days`} before`
+    const figure = (label, value, ...notes) => h('div', { class: 'figure' }, h('span', {}, label), h('strong', {}, value), notes.filter(Boolean).map(note => h('small', {}, note)))
+    const measure = (label, name, of) => figure(label, s[name].count ? duration(s[name].median) : '–', `Median of ${count(s[name].count, 'incident')}${of}`, before?.[name].count > 0 && than(duration(before[name].median)))
+    return [
+      h('div', { class: 'block figures' },
+        figure('Incidents', String(s.incidents), than(before?.incidents)),
+        figure('Still open', String(s.open), 'of these incidents'),
+        measure('Duration', 'duration', ''),
+        measure('Until the cause is known', 'identified', '')),
+      s.incidents === 0 ? h('p', { class: 'block empty' }, 'No incident was opened during this period.') : [
+        h('section', { class: 'block card' }, h('h2', {}, `Incidents by ${s.step}`), columns(s)),
+        h('div', { class: 'charts' }, recurring(s), h('section', { class: 'block card' }, h('h2', {}, 'By level'), h('div', { class: 'scroll' }, h('table', {},
+          h('thead', {}, h('tr', {}, h('th', {}, 'Level'), ['Incidents', 'Median duration', 'Longest'].map(name => h('th', { class: 'number' }, name)))),
+          h('tbody', {}, s.levels.filter(l => l.incidents).map(l => h('tr', {}, h('td', {}, levelBadge(l.level)), h('td', { class: 'number' }, String(l.incidents)),
+            ['median', 'longest'].map(name => h('td', { class: 'number' }, l.duration.count ? duration(l.duration[name]) : '–')))))))
+        , s.longest.length > 0 && [h('h2', { class: 'next' }, 'The longest incidents'), h('ol', { class: 'longest' }, s.longest.map(i => h('li', {}, h('a', { href: '#/incidents/' + i.id }, `#${i.id} ${i.title}`), ` ${duration(i.duration)}`)))])),
+      ],
+      h('p', { class: 'statistics-note' }, 'The incidents opened during the period. The incidents that were already over when someone wrote them have no duration.'),
+    ]
+  },
+}
+
+// recurring shows the alerts that are in the most incidents.
+function recurring(s) {
+  const most = s.alerts[0]?.incidents
+  return h('section', { class: 'block card bars recurring' }, h('h2', {}, 'The alerts of the most incidents'),
+    s.alerts.length ? h('ul', {}, s.alerts.map(a => {
+      const bar = h('i', { class: 'bar' })
+      bar.style.width = 100 * a.incidents / most + '%'
+      return h('li', {}, h('span', { class: 'bar-name', title: a.name }, a.name), h('div', {}, h('span', { class: 'track' }, bar, h('b', {}, String(a.incidents))),
+        h('small', {}, count(a.alerts, 'alert') + ', in ', a.last.map((id, i) => [i > 0 && ', ', h('a', { href: '#/incidents/' + id }, '#' + id)]), a.incidents > a.last.length && ` and ${a.incidents - a.last.length} more`)))
+    })) : h('p', { class: 'note' }, 'These incidents have no alert.'),
+    s.alertNames > s.alerts.length && h('p', { class: 'note' }, `The first ${s.alerts.length} of ${s.alertNames}.`))
+}
+
+// columns draws the number of incidents of each day, week or month.
+function columns(s) {
+  const width = 760, height = 200, left = 30, top = 10, bottom = 24, n = s.parts.length
+  const most = Math.max(...s.parts.map(p => p.incidents))
+  const step = [1, 2, 5].flatMap((_, i, list) => [1, 10, 100, 1000, 10000].map(power => list[i] * power)).sort((a, b) => a - b).find(one => most / one <= 4)
+  const highest = Math.ceil(most / step) * step, pitch = (width - left) / n, y = v => top + (height - top - bottom) * (1 - v / highest)
+  const text = (from, options) => new Intl.DateTimeFormat('en-GB', { ...options, timeZone: 'UTC' }).format(new Date(from + 'T12:00Z'))
+  const short = s.step === 'month' ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' }
+  const long = from => s.step === 'month' ? text(from, { month: 'long', year: 'numeric' }) : (s.step === 'week' ? 'Week from ' : '') + text(from, { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })
+  const every = Math.ceil(n / Math.min(10, n))
+  const parts = s.parts.map((p, i) => {
+    const x = left + i * pitch, wide = Math.min(pitch - 2, 36), from = x + (pitch - wide) / 2, up = y(p.incidents), round = Math.min(4, wide / 2, y(0) - up)
+    return tip(svg('g', { class: 'column', tabindex: i === n - 1 ? 0 : -1, role: 'img', 'data-key': 'part ' + p.from },
+      svg('rect', { class: 'room', x, y: top, width: pitch, height: height - top - bottom }),
+      p.incidents > 0 && svg('path', { class: 'series-1', d: `M${from} ${y(0)}V${up + round}q0 ${-round} ${round} ${-round}H${from + wide - round}q${round} 0 ${round} ${round}V${y(0)}Z` })),
+    count(p.incidents, 'incident'), long(p.from))
+  })
+  const move = e => { // One stop for the keyboard, then the arrows.
+    const i = parts.indexOf(document.activeElement), next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[e.key]
+    if (i < 0 || !parts[next]) return
+    e.preventDefault()
+    parts[i].setAttribute('tabindex', -1)
+    parts[next].setAttribute('tabindex', 0)
+    parts[next].focus()
+  }
+  return h('div', { class: 'scroll' }, svg('svg', { class: 'chart graph-chart', viewBox: `0 0 ${width} ${height}`, role: 'group', 'aria-label': `Incidents by ${s.step}`, onkeydown: move },
+    Array.from({ length: highest / step + 1 }, (_, i) => [svg('path', { class: 'rule', d: `M${left} ${y(i * step)}H${width}` }), svg('text', { x: left - 8, y: y(i * step) + 4, 'text-anchor': 'end' }, String(i * step))]),
+    s.parts.map((p, i) => i % every === 0 && svg('text', { x: left + (i + 0.5) * pitch, y: height - 7, 'text-anchor': 'middle' }, text(p.from, short))), parts))
+}
+
 // The backups
 
 const placeNames = { directory: 'Directory', s3: 'S3' }
@@ -537,6 +638,8 @@ const incidentView = {
       ...alerts.map(a => alertLine(a, [badge(a.endsAt ? 'over' : 'firing', a.endsAt ? 'inactive' : 'firing')],
         canEdit() && h('div', { class: 'actions' }, button('Remove from the incident', () => remove(i, a), 'danger')), a.servers)))
     parts.tasks.replaceChildren(...tasksOf(i))
+    parts.issues.hidden = !i.issues && !(canEdit() && state.trackers.length)
+    parts.issues.replaceChildren(...issuesOf(i))
     const similar = [alerts.length ? similarList(suggest('incident ' + i.id, `incidents/${i.id}/similar`, alerts.map(a => a.id))) : []].flat()
     parts.similar.hidden = !similar.length
     parts.similar.replaceChildren(h('div', { class: 'card-head' }, h('h2', {}, 'Similar incidents')), ...similar)
@@ -564,16 +667,73 @@ const actionsOf = i => i.actions && approvalCards({
   },
 })
 
-const events = { reviewed: 'wrote the review', 'task-added': 'added something to do', 'task-done': 'did', 'task-dropped': 'dropped', 'task-reopened': 'reopened', created: 'opened the incident', changed: 'changed the incident', 'alert-added': 'added alerts', 'alert-removed': 'removed an alert', 'action-approved': 'approved an action', 'action-refused': 'refused an action', 'action-unknown': 'answered an action, but maybe it did not receive it' }
+const events = { 'issue-created': 'created an issue', 'issue-unknown': 'tried to create an issue, and nobody knows if it exists', reviewed: 'wrote the review', 'task-added': 'added something to do', 'task-done': 'did', 'task-dropped': 'dropped', 'task-reopened': 'reopened', created: 'opened the incident', changed: 'changed the incident', 'alert-added': 'added alerts', 'alert-removed': 'removed an alert', 'action-approved': 'approved an action', 'action-refused': 'refused an action', 'action-unknown': 'answered an action, but maybe it did not receive it' }
 function entry(i, e) {
   const when = h('time', { datetime: e.at }, time(e.at))
-  if (e.kind !== 'message') return h('li', { class: 'entry event' }, h('p', {}, h('b', {}, e.author), ` ${events[e.kind] ?? e.kind}, `, when, e.text && '\n' + e.text))
+  if (e.kind !== 'message') return h('li', { class: 'entry event' }, h('p', {}, h('b', {}, e.author), ` ${events[e.kind] ?? e.kind}, `, when, e.text && ['\n', annotated(e.text)]))
   return h('li', { class: 'block entry message' + (e.public ? ' public' : '') },
     h('div', { class: 'meta' }, h('b', {}, e.author), when, e.public && badge('Public', 'ok'), e.status && ['Status:', statusBadge(e.status)],
       e.editedAt && h('span', { title: time(e.editedAt) }, 'edited'),
       canEdit() && e.text && button('Edit', () => askCorrection(i, e), 'plain')),
     e.text && h('p', {}, annotated(e.text)),
     e.public && sends(i, e))
+}
+
+// The issues created from an incident in the tools of the team
+
+const issueStates = { creating: ['Being created', 'pending'], created: ['Created', 'ok'], failed: ['Not created', 'firing'], unknown: ['Maybe not created', 'pending'] }
+const issuesOf = i => [
+  h('div', { class: 'card-head' }, h('h2', {}, 'Issues'), canEdit() && state.trackers.length > 0 && button('Create an issue', () => askIssue(i), '', 'plus') || ''),
+  ...(i.issues ?? []).map(one => {
+    const [text, color] = issueStates[one.state] ?? [one.state, '']
+    const again = canEdit() && state.trackers.length > 0 && ['failed', 'unknown'].includes(one.state) && button('Try again', () => askIssue(i, one), 'plain')
+    if (again) again.setAttribute('aria-label', 'Try again: ' + one.title)
+    return h('div', { class: 'task' }, h('div', { class: 'task-text' }, h('b', {}, one.title),
+      h('small', {}, one.link ? h('a', { href: one.link, target: '_blank', rel: 'noopener noreferrer' }, one.reference) : one.reference || one.tracker, `, by ${one.author}, ${time(one.at)}`),
+      one.error && h('small', { class: 'failure' }, sentence(one.error))), badge(text, color), again && h('div', { class: 'actions' }, again))
+  }),
+]
+
+const readers = { public: 'Everyone can read this project, not only your team. Check each word below.', internal: 'Everyone who has an account on this server can read this project.', private: 'Only the members of this project can read it.' }
+
+// askIssue proposes a text, which depends on who can read the project. What is typed is never replaced.
+function askIssue(i, before) {
+  const tracker = h('select', { onchange: () => look() }, state.trackers.map(t => h('option', { value: t.name }, t.name === t.project ? t.name : `${t.name} (${t.project})`)))
+  if (before && state.trackers.some(t => t.name === before.tracker)) tracker.value = before.tracker
+  let typed = before?.tracker // The project that the text was last typed for.
+  const typing = () => { typed = tracker.value }
+  const title = h('input', { required: true, maxlength: 200, autocomplete: 'off', value: before?.title ?? '', oninput: typing })
+  const message = h('textarea', { maxlength: 20000, rows: 14, oninput: typing }, before?.text)
+  const about = h('div', { role: 'status' })
+  let last = 0
+  async function look() {
+    const turn = ++last, submit = document.querySelector('dialog button[type=submit]')
+    submit.disabled = true
+    about.replaceChildren(h('p', {}, `Asking ${tracker.value} who can read it…`))
+    if (!typed) title.value = message.value = '' // The one of a private project must not stay for a public one.
+    try {
+      const draft = await api(root + `incidents/${i.id}/issues/draft?` + new URLSearchParams({ tracker: tracker.value, zone: zone() }))
+      if (turn !== last) return
+      if (!typed) [title.value, message.value] = [draft.title, draft.text]
+      about.replaceChildren(h('p', { class: draft.visibility === 'public' ? 'notice error' : 'notice' }, readers[draft.visibility] ?? 'Everyone who has access to this project can read it.',
+        typed && typed !== tracker.value && draft.visibility === 'public' && ' The text was written for another project.',
+        draft.link && [' ', h('a', { href: draft.link, target: '_blank', rel: 'noopener noreferrer' }, 'Open its issues')]))
+      submit.disabled = false
+    } catch (e) {
+      if (turn === last) about.replaceChildren(h('p', { class: 'notice error' }, sentence(e.message), ' ', button('Ask again', look, 'plain')))
+    }
+  }
+  ask(before ? 'Create the issue again' : 'New issue', [
+    before?.state === 'unknown' && h('p', { class: 'notice error' }, `Nobody knows whether ${before.tracker} already created it: look there first, or it may exist twice.`),
+    field('Project', tracker), about, field('Title', title), field('Text', message),
+  ], 'Create the issue', async author => {
+    const changed = await send('POST', `incidents/${i.id}/issues` + (before ? '/' + before.id : ''), { tracker: tracker.value, title: title.value, text: message.value, author })
+    return () => {
+      show(changed)
+      setTimeout(refresh, 1000)
+    }
+  })
+  look()
 }
 
 const sendStates = { sending: ['Sending to', 'pending'], sent: ['Sent to', 'ok'], failed: ['Not sent to', 'firing'], unknown: ['Maybe not sent to', 'pending'] }
@@ -609,9 +769,9 @@ function askSend(i, e, receivers) {
 function frame(i) {
   const key = `${i.id} ${canEdit()} ${session.user ?? ''}`
   if (!frames.has(key)) {
-    const parts = { head: h('div'), actions: h('div'), side: h('section', { class: 'block side' }), tasks: h('section', { class: 'block side tasks' }), similar: h('section', { class: 'block side', hidden: true }), log: h('ol', { class: 'log', reversed: true, 'aria-label': 'Log, the most recent first' }) }
+    const parts = { head: h('div'), actions: h('div'), side: h('section', { class: 'block side' }), tasks: h('section', { class: 'block side tasks' }), issues: h('section', { class: 'block side tasks', hidden: true }), similar: h('section', { class: 'block side', hidden: true }), log: h('ol', { class: 'log', reversed: true, 'aria-label': 'Log, the most recent first' }) }
     const form = canEdit() && composer(i.id)
-    frames.set(key, { parts, form, shell: h('div', {}, parts.head, parts.actions, h('div', { class: 'incident' }, h('div', {}, form && form.element, parts.log), h('div', {}, parts.side, parts.tasks, parts.similar))) })
+    frames.set(key, { parts, form, shell: h('div', {}, parts.head, parts.actions, h('div', { class: 'incident' }, h('div', {}, form && form.element, parts.log), h('div', {}, parts.side, parts.tasks, parts.issues, parts.similar))) })
   }
   const one = frames.get(key)
   if (one.form) one.form.update(i)
@@ -783,7 +943,7 @@ function readAddress() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split(/\?(.*)/s)
   params = new URLSearchParams(query ?? '')
   const one = path.match(/^incidents\/(\d+)(\/review)?$/)
-  view = one ? one[2] ? reviewView : incidentView : path === 'alerts' ? alertsView : path === 'maintenances' ? maintenancesView : path === 'tasks' ? tasksView : path === 'backups' ? backupsView : incidentsView
+  view = one ? one[2] ? reviewView : incidentView : path === 'alerts' ? alertsView : path === 'maintenances' ? maintenancesView : path === 'tasks' ? tasksView : path === 'statistics' ? statisticsView : path === 'backups' ? backupsView : incidentsView
   id = one ? Number(one[1]) : undefined
   incidentView.path = '#/incidents/' + id
   reviewView.path = incidentView.path + '/review'
@@ -798,7 +958,7 @@ function readAddress() {
 
 // The backups are only there if the configuration has some.
 function drawNav() {
-  const views = [incidentsView, alertsView, tasksView, maintenancesView, typeof state?.failingBackups === 'string' && backupsView].filter(Boolean)
+  const views = [incidentsView, alertsView, tasksView, maintenancesView, statisticsView, typeof state?.failingBackups === 'string' && backupsView].filter(Boolean)
   if (nav.children.length !== views.length) nav.replaceChildren(...views.map(v => h('a', { href: v.path }, v.title)))
   views.forEach((v, i) => v === view || v === incidentsView && [incidentView, reviewView].includes(view) ? nav.children[i].setAttribute('aria-current', 'page') : nav.children[i].removeAttribute('aria-current'))
 }

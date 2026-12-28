@@ -225,7 +225,7 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	}
 	if c.service.dispatcher != nil {
 		received := &c.service.received
-		send(activeAlerts, gauge, float64(len(c.service.store.Active())))
+		send(activeAlerts, gauge, float64(c.service.store.ActiveCount()))
 		send(alertGroups, gauge, float64(c.service.dispatcher.Count()))
 		for _, l := range c.service.dispatcher.Limits() {
 			reached := 0.0
@@ -236,8 +236,7 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 			send(limitWaiting, gauge, float64(l.Waiting), l.Receiver, l.Channel)
 		}
 		if c.service.enabled(config.UnstableAlerts) {
-			list, _ := c.service.unstable.List()
-			send(unstableAlerts, gauge, float64(len(list)))
+			send(unstableAlerts, gauge, float64(c.service.unstable.Count()))
 		}
 		send(receivedAlerts, counter, float64(received.firing.Load()), "firing")
 		send(receivedAlerts, counter, float64(received.resolved.Load()), "resolved")

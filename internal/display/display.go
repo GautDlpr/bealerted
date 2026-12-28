@@ -1,6 +1,6 @@
 // Package display is ba-display: the alerts of one or several bealerted, where nobody can click
 // or scroll, such as a screen on a wall. Around them are the incidents of ba-incident and the products
-// of ba-status. It only reads their API.
+// of ba-status, and numbers from VictoriaMetrics or Prometheus. It only reads them.
 package display
 
 import (
@@ -19,6 +19,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/bealerted/bealerted/internal/measure"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/watch"
 	"github.com/bealerted/bealerted/internal/web"
@@ -59,6 +60,7 @@ type display struct {
 	// incidents and products only read when a screen shows them.
 	incidents *feed[tickets]
 	products  *feed[[]Product]
+	values    *measure.Reader
 
 	mu      sync.Mutex
 	current *Config
@@ -92,6 +94,7 @@ func newDisplay(host program.Host) program.Service[*Config] {
 	}
 	d.incidents = &feed[tickets]{program: "ba-incident", log: host.Log, ask: readIncidents, changed: again}
 	d.products = &feed[[]Product]{program: "ba-status", log: host.Log, ask: readProducts, changed: again}
+	d.values = measure.NewReader(host.Log, "value", again)
 	return d
 }
 
@@ -117,7 +120,16 @@ func (d *display) Update(ctx context.Context, c *Config) error {
 	if err := d.incidents.update(ctx, incidents, c.Refresh); err != nil {
 		return err
 	}
-	return d.products.update(ctx, status, c.Refresh)
+	if err := d.products.update(ctx, status, c.Refresh); err != nil {
+		return err
+	}
+	if err := d.values.Update(ctx, c.Datasources, c.measures(), c.Refresh); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.render()
+	return nil
 }
 
 // Wait implements program.Service.
@@ -125,6 +137,7 @@ func (d *display) Wait() {
 	d.watcher.Wait()
 	d.incidents.loop.Wait()
 	d.products.loop.Wait()
+	d.values.Wait()
 }
 
 // Metrics implements program.Service.
@@ -137,14 +150,13 @@ func (d *display) render() {
 	other.tickets, other.incident = d.incidents.current()
 	other.products, other.status = d.products.current()
 	now := time.Now()
+	other.values = d.current.values(d.values.Current(now))
 	d.contents, d.public = map[string]content{}, map[string]bool{}
 	add := func(path, class string, data []byte) {
 		sum := sha256.Sum256(data)
 		d.contents[path] = content{class, data, `"` + hex.EncodeToString(sum[:8]) + `"`}
 	}
-	page := func(path string, s *Screen) {
-		view := s.view(d.state, other, now)
-		view.Version = d.Version
+	page := func(path string, view any) {
 		data, err := json.Marshal(view)
 		if err != nil {
 			d.Log.Error("a page cannot be written", "address", path, "error", err)
@@ -152,12 +164,23 @@ func (d *display) render() {
 		}
 		add(path, "application/json", data)
 	}
+	viewOf := func(s *Screen) View {
+		view := s.view(d.state, other, now)
+		view.Version = d.Version
+		return view
+	}
+	views := map[string]View{}
 	for i := range d.current.Screens {
-		page(apiPath+"screens/"+d.current.Screens[i].Name, &d.current.Screens[i])
+		s := &d.current.Screens[i]
+		views[s.Name] = viewOf(s)
+		page(apiPath+"screens/"+s.Name, views[s.Name])
+	}
+	for _, r := range d.current.Rotations { // Its name is not the one of a screen.
+		page(apiPath+"screens/"+r.Name, r.view(d.current.Screens, views, d.state, d.Version))
 	}
 	for i := range d.current.Widgets {
 		w := &d.current.Widgets[i]
-		page(apiPath+"widgets/"+w.Name, &w.Screen)
+		page(apiPath+"widgets/"+w.Name, viewOf(&w.Screen))
 		d.public[widgetPath+w.Name], d.public[apiPath+"widgets/"+w.Name] = w.Public, w.Public
 	}
 	for i := range d.current.Images {
@@ -208,12 +231,32 @@ func (d *display) Handle(mux *http.ServeMux) {
 	})
 }
 
-// screen serves the page of the screens, which reads its name in its address, or its files.
+// file returns an image of the configuration of a screen.
+func (s *Screen) file(name string) (web.File, bool) {
+	if s.Brand != nil {
+		if f, exists := s.Brand.files[name]; exists {
+			return f, true
+		}
+	}
+	if s.Map == nil {
+		return web.File{}, false
+	}
+	f, exists := s.Map.files[name]
+	return f, exists
+}
+
+// screen serves the page of the screens and of the rotations, which reads its name in its address, or its files.
 func (d *display) screen(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	screens := d.config().Screens
-	if name == "" && len(screens) > 0 || slices.ContainsFunc(screens, func(s Screen) bool { return s.Name == name }) {
+	c := d.config()
+	if name == "" && len(c.Screens) > 0 || slices.ContainsFunc(c.Screens, func(s Screen) bool { return s.Name == name }) || slices.ContainsFunc(c.Rotations, func(r Rotation) bool { return r.Name == name }) {
 		name = "index.html"
+	}
+	for _, one := range d.config().Screens {
+		if f, exists := one.file(name); exists {
+			f.Serve(w, r, "'none'")
+			return
+		}
 	}
 	d.files.Serve(w, r, name, "'none'")
 }

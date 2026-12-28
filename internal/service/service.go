@@ -109,6 +109,10 @@ type Service struct {
 	history *history.Store
 	// noisy has the last reports about the alerts to improve.
 	noisy noisyReports
+	// related has the past that relates the alerts.
+	related relatedPast
+	// budgets has the last error budgets of the objectives.
+	budgets lastBudgets
 	// graphs limits how many graphs are read from the data sources at the same time.
 	graphs chan struct{}
 	// trials does the same for the rules that people try.
