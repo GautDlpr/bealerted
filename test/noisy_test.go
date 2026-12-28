@@ -106,6 +106,21 @@ func TestNoisyLists(t *testing.T) {
 	}
 }
 
+func TestNoisyWorstSeries(t *testing.T) {
+	var r noisyReader
+	for i := range 6 {
+		r.add("alertname=Busy,host=b", time.Duration(i+1)*time.Hour, time.Minute)
+	}
+	r.add("alertname=Busy,host=a", 31*24*time.Hour, time.Minute)
+	if a := r.report(nil).Frequent[0]; a.Series != 1 || a.Worst != nil {
+		t.Fatalf("single series: %+v", a)
+	}
+	r.add("alertname=Busy,host=a", time.Hour, time.Minute)
+	if a := r.report(nil).Frequent[0]; a.Series != 2 || a.Worst == nil || a.Worst.Count != 6 || a.Worst.Labels["host"] != "b" {
+		t.Errorf("two series: %+v", a)
+	}
+}
+
 func TestNoisySuggestions(t *testing.T) {
 	type alerts func(r *noisyReader)
 	// each adds an alert every 5 hours.
