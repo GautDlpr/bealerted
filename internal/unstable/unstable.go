@@ -3,9 +3,9 @@
 package unstable
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -195,7 +195,11 @@ func (t *Tracker) List() ([]Alert, Settings) {
 		}
 	}
 	t.mu.Unlock()
-	slices.SortFunc(list, func(a, b Alert) int { return b.Since.Compare(a.Since) })
+	if len(list) < 2 {
+		return list, settings
+	}
+	order := &alertOrder{alerts: list}
+	sort.Sort(order)
 	// Only simultaneous starts need the formatted label set as a tie-breaker.
 	for i := 0; i < len(list); {
 		j := i + 1
@@ -203,25 +207,38 @@ func (t *Tracker) List() ([]Alert, Settings) {
 			j++
 		}
 		if j-i > 1 {
-			sortLabels(list[i:j])
+			order.alerts = list[i:j]
+			order.keys = slices.Grow(order.keys[:0], j-i)
+			for _, a := range order.alerts {
+				order.keys = append(order.keys, a.Labels.String())
+			}
+			sort.Sort(order)
 		}
 		i = j
 	}
 	return list, settings
 }
 
-func sortLabels(list []Alert) {
-	type row struct {
-		key   string
-		alert Alert
+// Sort the alerts in place by start time, then each tied group by its
+// formatted labels. Only the keys need extra space, reused between groups.
+type alertOrder struct {
+	alerts []Alert
+	keys   []string
+}
+
+func (o *alertOrder) Len() int { return len(o.alerts) }
+
+func (o *alertOrder) Less(i, j int) bool {
+	if o.keys == nil {
+		return o.alerts[i].Since.After(o.alerts[j].Since)
 	}
-	rows := make([]row, len(list))
-	for i, a := range list {
-		rows[i] = row{a.Labels.String(), a}
-	}
-	slices.SortFunc(rows, func(a, b row) int { return cmp.Compare(a.key, b.key) })
-	for i, r := range rows {
-		list[i] = r.alert
+	return o.keys[i] < o.keys[j]
+}
+
+func (o *alertOrder) Swap(i, j int) {
+	o.alerts[i], o.alerts[j] = o.alerts[j], o.alerts[i]
+	if o.keys != nil {
+		o.keys[i], o.keys[j] = o.keys[j], o.keys[i]
 	}
 }
 
